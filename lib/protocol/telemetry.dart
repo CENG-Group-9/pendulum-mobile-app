@@ -37,7 +37,7 @@ enum ControllerKind {
   }
 }
 
-/// One `telemetry` frame, field names and units exactly as in docs/protocol.md.
+/// One `telemetry` frame from the ESP32 (or the built-in simulator).
 class Telemetry {
   const Telemetry({
     required this.timeMilliseconds,

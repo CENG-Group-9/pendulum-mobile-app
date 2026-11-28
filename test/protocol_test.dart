@@ -23,7 +23,7 @@ Map<String, Object?> _telemetryJson() =>
 
 void main() {
   group('Telemetry', () {
-    test('decodes the example frame from docs/protocol.md', () {
+    test('decodes an example telemetry frame', () {
       final telemetry = Telemetry.tryDecode(_validTelemetry)!;
       expect(telemetry.timeMilliseconds, 123456);
       expect(telemetry.cartPositionNormalized, 0.12);

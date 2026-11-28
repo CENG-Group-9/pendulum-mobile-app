@@ -6,8 +6,6 @@ twin (cart and rod in simple 3D perspective) and lets the user move the cart whi
 the rod stays upright. The phone only observes and requests; the control loop and
 all safety limits live on the ESP32.
 
-Protocol (source of truth): [docs/protocol.md](docs/protocol.md) (draft v0).
-
 ## Run
 
 Flutter 3.50 / Dart 3.14.
