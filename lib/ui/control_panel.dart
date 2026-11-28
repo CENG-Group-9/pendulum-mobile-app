@@ -40,7 +40,7 @@ class ControlPanel extends StatelessWidget {
             Expanded(
               child: ControlButton(
                 label: 'Dik tut',
-                isActive: mode == PendulumMode.stabilize,
+                isActive: session.isHoldingUpright,
                 blockedReason: session.blockedReason(ControlAction.holdUpright),
                 onBlockedTap: (reason) =>
                     session.reportBlocked('Dik tut', reason),

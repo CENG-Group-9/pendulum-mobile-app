@@ -372,7 +372,9 @@ void main() {
       harness.finish();
     });
 
-    testWidgets('leaving stabilize releases hold and tilt', (tester) async {
+    testWidgets('leaving idle or stabilize releases hold and tilt', (
+      tester,
+    ) async {
       final harness = Harness(tester);
       await harness.startConnected();
       harness.session.startHold(HoldDirection.right);
@@ -384,9 +386,22 @@ void main() {
       await tester.pump();
       harness.session.toggleTilt();
       expect(harness.session.tiltEnabled, isTrue);
-      harness.link.emitTelemetry(PendulumMode.idle);
+      harness.link.emitTelemetry(PendulumMode.swingUp);
       await tester.pump();
       expect(harness.session.tiltEnabled, isFalse);
+      harness.finish();
+    });
+
+    testWidgets('inputs are released when the mode becomes swing_up', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      expect(harness.session.holdDirection, HoldDirection.left);
+      harness.link.emitTelemetry(PendulumMode.swingUp);
+      await tester.pump();
+      expect(harness.session.holdDirection, HoldDirection.none);
       harness.finish();
     });
 
@@ -425,16 +440,221 @@ void main() {
       harness.finish();
     });
 
-    testWidgets('Merkeze al sends only while stabilizing', (tester) async {
+    testWidgets('Merkeze al sends in idle and stabilize, not in swing_up', (
+      tester,
+    ) async {
       final harness = Harness(tester);
-      await harness.startConnected(mode: PendulumMode.idle);
+      await harness.startConnected(mode: PendulumMode.swingUp);
       harness.session.centerTarget();
       expect(harness.link.setTargets, isEmpty);
+
+      harness.link.emitTelemetry(PendulumMode.idle);
+      await tester.pump();
+      harness.session.centerTarget();
+      expect(harness.link.setTargets.length, 1);
 
       harness.link.emitTelemetry(PendulumMode.stabilize);
       await tester.pump();
       harness.session.centerTarget();
-      expect(harness.link.setTargets.length, 1);
+      expect(harness.link.setTargets.length, 2);
+      harness.finish();
+    });
+  });
+
+  group('cart movement permission', () {
+    testWidgets('moves are allowed in idle, blocked in swing_up and fault', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      const actions = [
+        ControlAction.holdMove,
+        ControlAction.centerTarget,
+        ControlAction.tilt,
+      ];
+      for (final action in actions) {
+        expect(harness.session.blockedReason(action), isNull);
+      }
+
+      harness.link.emitTelemetry(PendulumMode.swingUp);
+      await tester.pump();
+      for (final action in actions) {
+        expect(harness.session.blockedReason(action), 'Swing-up sürüyor');
+      }
+
+      harness.link.emitTelemetry(PendulumMode.fault);
+      await tester.pump();
+      expect(
+        harness.session.blockedReason(ControlAction.holdMove),
+        "Önce Durdur'a basın",
+      );
+      harness.link.emitTelemetry(PendulumMode.emergencyStop);
+      await tester.pump();
+      expect(
+        harness.session.blockedReason(ControlAction.centerTarget),
+        "Önce Durdur'a basın",
+      );
+      harness.finish();
+    });
+
+    testWidgets('Sola/Sağa do not start while an e-stop is not cleared', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.emergencyStop();
+      harness.session.startHold(HoldDirection.left);
+      expect(harness.session.holdDirection, HoldDirection.none);
+
+      harness.link.emitAck(harness.link.emergencyStops.first.id);
+      await tester.pump();
+      harness.session.startHold(HoldDirection.left);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      expect(
+        harness.session.blockedReason(ControlAction.holdMove),
+        "Önce Durdur'a basın",
+      );
+
+      harness.session.stop();
+      harness.link.emitTelemetry(PendulumMode.idle);
+      await tester.pump();
+      harness.session.startHold(HoldDirection.left);
+      expect(harness.session.holdDirection, HoldDirection.left);
+      harness.finish();
+    });
+
+    testWidgets('holding Sola in idle starts from the cart position', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.link.setTargets, isNotEmpty);
+      // The fake telemetry has the cart at 0 and an old target of 0, so check the sign and size.
+      final first = harness.link.setTargets.first.targetCartPositionNormalized!;
+      expect(first, lessThan(0));
+      expect(first, greaterThan(-0.1));
+      harness.finish();
+    });
+  });
+
+  group('Dik tut toggle', () {
+    testWidgets('in stabilize it sends idle labelled Dik tut kapat', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.stabilize);
+      harness.session.holdUpright();
+      expect(harness.link.sent.single.kind, CommandKind.idle);
+      expect(harness.session.feedback?.label, 'Dik tut kapat');
+      harness.finish();
+    });
+
+    testWidgets('in swing_up it sends idle', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.swingUp);
+      harness.session.holdUpright();
+      expect(harness.link.sent.single.kind, CommandKind.idle);
+      harness.finish();
+    });
+
+    testWidgets('in idle it sends hold_upright', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.holdUpright();
+      expect(harness.link.sent.single.kind, CommandKind.holdUpright);
+      expect(harness.session.feedback?.label, 'Dik tut');
+      harness.finish();
+    });
+
+    testWidgets('is blocked after an acknowledged e-stop until Durdur', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.stabilize);
+      harness.session.emergencyStop();
+      harness.link.emitAck(harness.link.emergencyStops.first.id);
+      await tester.pump();
+      expect(
+        harness.session.emergencyStopState,
+        EmergencyStopState.acknowledged,
+      );
+      harness.link.sent.clear();
+      harness.session.holdUpright();
+      expect(harness.link.sent, isEmpty);
+      expect(
+        harness.session.blockedReason(ControlAction.holdUpright),
+        "Önce Durdur'a basın",
+      );
+
+      harness.session.stop();
+      harness.link.emitTelemetry(PendulumMode.idle);
+      await tester.pump();
+      harness.link.sent.clear();
+      harness.session.holdUpright();
+      expect(harness.link.sent.single.kind, CommandKind.holdUpright);
+      harness.finish();
+    });
+
+    testWidgets('is blocked when telemetry shows emergency_stop or fault', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.emergencyStop);
+      harness.session.holdUpright();
+      expect(harness.link.sent, isEmpty);
+      expect(
+        harness.session.blockedReason(ControlAction.holdUpright),
+        "Önce Durdur'a basın",
+      );
+      harness.link.emitTelemetry(PendulumMode.fault);
+      await tester.pump();
+      harness.session.holdUpright();
+      expect(harness.link.sent, isEmpty);
+      harness.finish();
+    });
+
+    testWidgets('is blocked without fresh telemetry', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.stabilize);
+      await harness.run(700, mode: null);
+      expect(
+        harness.session.blockedReason(ControlAction.holdUpright),
+        'Telemetri yok',
+      );
+      harness.link.sent.clear();
+      harness.session.holdUpright();
+      expect(harness.link.sent, isEmpty);
+      harness.finish();
+    });
+
+    testWidgets('is blocked before any telemetry arrives', (tester) async {
+      final harness = Harness(tester);
+      await harness.session.start();
+      harness.link.setState(LinkConnectionState.connected);
+      await tester.pump();
+      expect(
+        harness.session.blockedReason(ControlAction.holdUpright),
+        'Telemetri yok',
+      );
+      harness.finish();
+    });
+
+    testWidgets('while an e-stop is pending nothing else is sent', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.stabilize);
+      harness.session.emergencyStop();
+      harness.link.sent.clear();
+      harness.session.holdUpright();
+      expect(
+        harness.link.sent.where(
+          (command) => command.kind != CommandKind.emergencyStop,
+        ),
+        isEmpty,
+      );
       harness.finish();
     });
   });

@@ -151,3 +151,35 @@ const double swingRestAngularVelocityRadiansPerSecond = 0.15;
 /// Cart speed above which swing-up acceleration starts to fade, and the speed it fades to zero at.
 const double swingSoftSpeedMetersPerSecond = 0.6;
 const double swingMaxSpeedMetersPerSecond = 0.95;
+
+/// A swing-up started from upright may only catch after the rod has been below this angle once.
+const double swingCatchArmAngleDegrees = 90;
+
+/// Swing-up from upright first regulates the rod energy to this fraction of the energy gap (0 =
+/// upright, -1 = hanging; -0.5 is a swing of 90 degrees from hanging) until the rod has passed
+/// the bottom this many times, then pumps toward upright.
+const double swingLowEnergyRatio = -0.5;
+const int swingLowEnergyBottomCrossings = 4;
+
+/// While the catch is disarmed and the rod is within this angle of upright, the cart is kicked to let it fall.
+const double swingFallKickAngleRadians = 0.7;
+const double swingFallKickAccelerationMetersPerSecondSquared = 1.5;
+
+// --- Gentle cart positioning (idle jog and the centring phase of hold_upright) ---
+
+/// Limits chosen so a hanging rod swings only a few degrees while the cart moves (about 0.3 m/s, 0.6 m/s^2).
+const double gentleMaxSpeedMetersPerSecond = 0.3;
+const double gentleMaxAccelerationMetersPerSecondSquared = 0.6;
+const double gentleBrakingAccelerationMetersPerSecondSquared = 0.4;
+const double gentlePositionGainPerSecond = 3;
+const double gentleSpeedGainPerSecond = 10;
+const double gentleFrictionFeedForwardMeters = 0.003;
+
+/// Centring is done at |x| < 5 mm with a small cart speed and a mostly settled hanging rod.
+const double centringDoneDistanceMeters = 0.005;
+const double centringDoneSpeedMetersPerSecond = 0.02;
+const double centringSettledAngleRadians = 0.1;
+const double centringSettledAngularVelocityRadiansPerSecond = 0.5;
+
+/// Swing-up starts anyway after the cart has sat centred this long.
+const double centringSettleTimeoutSeconds = 5;

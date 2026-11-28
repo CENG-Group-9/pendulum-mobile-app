@@ -217,8 +217,9 @@ void main() {
       link.emitTelemetry(PendulumMode.swingUp);
       await tester.pump();
       expect(_buttonWidget(tester, 'Swing-up').isActive, isTrue);
-      expect(_buttonWidget(tester, 'Dik tut').isActive, isFalse);
-      expect(find.byIcon(Icons.check_circle), findsOneWidget);
+      // Dik tut is on during swing-up too, so it can be switched off.
+      expect(_buttonWidget(tester, 'Dik tut').isActive, isTrue);
+      expect(find.byIcon(Icons.check_circle), findsNWidgets(2));
 
       await _closeHome(tester, session);
     });
@@ -307,34 +308,33 @@ void main() {
   });
 
   group('disabled buttons explain themselves', () {
-    testWidgets(
-      'Sola without a balanced rod says the rod must be upright first',
-      (tester) async {
-        final (session, link) = await _openHome(
-          tester,
-          mode: PendulumMode.idle,
-        );
+    testWidgets('Sola during swing-up says swing-up is running', (
+      tester,
+    ) async {
+      final (session, link) = await _openHome(
+        tester,
+        mode: PendulumMode.swingUp,
+      );
 
-        await tester.tap(_button('Sola'));
-        await tester.pump();
-        expect(find.text('Önce sarkaç dik olmalı'), findsOneWidget);
-        expect(session.holdDirection, HoldDirection.none);
-        expect(link.sent, isEmpty);
+      await tester.tap(_button('Sola'));
+      await tester.pump();
+      expect(find.text('Swing-up sürüyor'), findsOneWidget);
+      expect(session.holdDirection, HoldDirection.none);
+      expect(link.sent, isEmpty);
 
-        await tester.tap(_button('Merkeze al'));
-        await tester.pump();
-        expect(find.text('Önce sarkaç dik olmalı'), findsOneWidget);
+      await tester.tap(_button('Merkeze al'));
+      await tester.pump();
+      expect(find.text('Swing-up sürüyor'), findsOneWidget);
 
-        // The message goes away after a few seconds.
-        await tester.pump(
-          PendulumSession.blockedMessageDuration +
-              const Duration(milliseconds: 100),
-        );
-        expect(find.text('Önce sarkaç dik olmalı'), findsNothing);
+      // The message goes away after a few seconds.
+      await tester.pump(
+        PendulumSession.blockedMessageDuration +
+            const Duration(milliseconds: 100),
+      );
+      expect(find.text('Swing-up sürüyor'), findsNothing);
 
-        await _closeHome(tester, session);
-      },
-    );
+      await _closeHome(tester, session);
+    });
 
     testWidgets('without a connection a command button says so', (
       tester,

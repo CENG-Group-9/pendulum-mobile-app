@@ -59,6 +59,17 @@ class CartPoleSimulator {
   int _stepCount = 0;
   double _pendingSeconds = 0;
   double _kickDirection = 1;
+  // Swing-up is not allowed to catch until the rod has been below horizontal once.
+  bool _catchArmed = true;
+  // Swing-up from upright: regulate the rod energy low first so it swings visibly, no loop over the top.
+  bool _lowEnergyPhase = false;
+  int _bottomCrossings = 0;
+  double _previousHangingOffsetSign = 0;
+  // Swing-up centring phase (hold_upright from a hanging rod): the cart goes to 0 gently first.
+  bool _centring = false;
+  double _centredSeconds = 0;
+  // Idle jog: set_target while idle moves the cart gently with the rod hanging free.
+  bool _jogActive = false;
   PendulumMode _mode;
   String? _fault;
 
@@ -76,11 +87,20 @@ class CartPoleSimulator {
     rodAngleDegrees: _wrap(_measuredAngleRadians) * 180 / math.pi,
     rodAngularVelocityDegreesPerSecond:
         _reportedAngularVelocityRadiansPerSecond * 180 / math.pi,
-    targetCartPositionNormalized: _targetNormalized,
+    targetCartPositionNormalized: _reportedTargetNormalized,
     mode: _mode,
     controller: ControllerKind.lqr,
     fault: _fault,
   );
+
+  /// Target the firmware reports: the catch target 0 during swing-up, the jog target while
+  /// jogging in idle, otherwise the cart position (nothing is being steered to a target).
+  double get _reportedTargetNormalized => switch (_mode) {
+    PendulumMode.stabilize => _targetNormalized,
+    PendulumMode.swingUp => 0,
+    PendulumMode.idle when _jogActive => _targetNormalized,
+    _ => _cartPositionMeters / railHalfTravelMeters,
+  };
 
   /// Velocities reported and controlled on come from the same estimator while stabilizing.
   bool get _observerActive => _mode == PendulumMode.stabilize;
@@ -111,37 +131,58 @@ class CartPoleSimulator {
             _mode == PendulumMode.fault) {
           return _reject(command, 'not_idle');
         }
-        _mode = PendulumMode.swingUp;
-        _kickDirection = _cartPositionMeters > 0 ? -1 : 1;
+        _beginSwingUp(centring: false);
         return _accept(command);
       case CommandKind.holdUpright:
         if (_mode == PendulumMode.emergencyStop ||
             _mode == PendulumMode.fault) {
           return _reject(command, 'not_idle');
         }
-        if (_wrap(_measuredAngleRadians).abs() * 180 / math.pi >
-            holdUprightMaxAngleDegrees) {
-          return _reject(command, 'rod_not_upright');
+        if (_mode == PendulumMode.stabilize) {
+          _targetNormalized = 0;
+        } else if (_wrappedAngleDegreesAbsolute <= holdUprightMaxAngleDegrees) {
+          _enterStabilize(0);
+        } else {
+          _beginSwingUp(centring: true);
         }
-        _enterStabilize(_cartPositionMeters / railHalfTravelMeters);
         return _accept(command);
       case CommandKind.setTarget:
-        if (_mode != PendulumMode.stabilize) {
+        if (_mode != PendulumMode.stabilize && _mode != PendulumMode.idle) {
           return _reject(command, 'not_stabilizing');
         }
         final requested = command.targetCartPositionNormalized ?? 0;
         _targetNormalized = requested
             .clamp(-targetLimitNormalized, targetLimitNormalized)
             .toDouble();
+        if (_mode == PendulumMode.idle) _jogActive = true;
         return _accept(command);
       case CommandKind.idle:
         _mode = PendulumMode.idle;
+        _jogActive = false;
+        _centring = false;
         _fault = null;
         return _accept(command);
       case CommandKind.emergencyStop:
         _mode = PendulumMode.emergencyStop;
+        _jogActive = false;
+        _centring = false;
         return _accept(command);
     }
+  }
+
+  double get _wrappedAngleDegreesAbsolute =>
+      _wrap(_measuredAngleRadians).abs() * 180 / math.pi;
+
+  void _beginSwingUp({required bool centring}) {
+    _mode = PendulumMode.swingUp;
+    _jogActive = false;
+    _centring = centring;
+    _centredSeconds = 0;
+    _catchArmed = _wrappedAngleDegreesAbsolute > swingCatchArmAngleDegrees;
+    _lowEnergyPhase = !_catchArmed && !centring;
+    _bottomCrossings = 0;
+    _previousHangingOffsetSign = 0;
+    _kickDirection = _cartPositionMeters > 0 ? -1 : 1;
   }
 
   Ack _accept(Command command) => Ack(id: command.id, accepted: true);
@@ -205,8 +246,9 @@ class CartPoleSimulator {
     if (_observerActive) _updateObserver();
     final driveForce = _limitDriveForce(_commandedForce());
     _appliedForceNewtons = driveForce;
+    if (_mode != PendulumMode.idle) _jogActive = false;
     final damping = switch (_mode) {
-      PendulumMode.idle ||
+      PendulumMode.idle => _jogActive ? 0.0 : idleDampingNewtonSecondsPerMeter,
       PendulumMode.fault => idleDampingNewtonSecondsPerMeter,
       PendulumMode.emergencyStop => emergencyStopDampingNewtonSecondsPerMeter,
       _ => 0.0,
@@ -231,12 +273,49 @@ class CartPoleSimulator {
   void _updateModeTransitions() {
     final angleDegreesAbsolute =
         _wrap(_measuredAngleRadians).abs() * 180 / math.pi;
-    if (_mode == PendulumMode.swingUp && _canCatch(angleDegreesAbsolute)) {
-      _enterStabilize(0);
+    if (_mode == PendulumMode.swingUp) {
+      if (angleDegreesAbsolute > swingCatchArmAngleDegrees) _catchArmed = true;
+      if (_centring) _updateCentring();
+      if (_lowEnergyPhase) _countBottomCrossings();
+      if (_catchArmed && !_lowEnergyPhase && _canCatch(angleDegreesAbsolute)) {
+        _enterStabilize(0);
+      }
     } else if (_mode == PendulumMode.stabilize &&
         angleDegreesAbsolute > rodFallAngleDegrees) {
       _mode = PendulumMode.fault;
       _fault = 'rod_fell';
+    }
+  }
+
+  /// Counts passes through the hanging position; enough of them end the low-energy phase.
+  void _countBottomCrossings() {
+    final offset = _wrap(_measuredAngleRadians - math.pi);
+    if (offset == 0 || offset.abs() > 1) return;
+    if (_previousHangingOffsetSign != 0 &&
+        offset.sign != _previousHangingOffsetSign) {
+      _bottomCrossings++;
+    }
+    _previousHangingOffsetSign = offset.sign;
+    if (_bottomCrossings >= swingLowEnergyBottomCrossings) {
+      _lowEnergyPhase = false;
+    }
+  }
+
+  /// Ends the centring phase once the cart sits at 0 and the hanging rod has mostly settled.
+  void _updateCentring() {
+    final centred =
+        _cartPositionMeters.abs() < centringDoneDistanceMeters &&
+        _cartVelocityMetersPerSecond.abs() < centringDoneSpeedMetersPerSecond;
+    _centredSeconds = centred ? _centredSeconds + integrationStepSeconds : 0;
+    final rodSettled =
+        _wrap(_measuredAngleRadians - math.pi).abs() <
+            centringSettledAngleRadians &&
+        _estimatedAngularVelocityRadiansPerSecond.abs() <
+            centringSettledAngularVelocityRadiansPerSecond;
+    if (centred &&
+        (rodSettled || _centredSeconds > centringSettleTimeoutSeconds)) {
+      _centring = false;
+      _kickDirection = _cartPositionMeters > 0 ? -1 : 1;
     }
   }
 
@@ -260,6 +339,9 @@ class CartPoleSimulator {
   double _commandedForce() {
     switch (_mode) {
       case PendulumMode.idle:
+        return _jogActive
+            ? _positionControlForce(_targetNormalized * railHalfTravelMeters)
+            : 0;
       case PendulumMode.fault:
       case PendulumMode.emergencyStop:
         return 0;
@@ -302,17 +384,28 @@ class CartPoleSimulator {
   /// Energy pumping (Astrom-Furuta) plus centring and a soft wall; the wanted cart
   /// acceleration is turned into a force with the model's inverse dynamics.
   double _swingUpForce() {
-    // Aim a little above upright energy so friction does not stall the swing short of the top.
+    if (_centring) return _positionControlForce(0);
+    // Aim a little above upright energy so friction does not stall the swing short of the top;
+    // in the low-energy phase aim at a low level (and remove energy when above it).
+    final energyTargetRatio = _lowEnergyPhase
+        ? swingLowEnergyRatio
+        : swingEnergyOvershootRatio;
     final energyDeficitRatio =
-        (swingEnergyOvershootRatio - _rodEnergyError() / _energyGapJoules)
-            .clamp(0.0, 1.2)
+        (energyTargetRatio - _rodEnergyError() / _energyGapJoules)
+            .clamp(_lowEnergyPhase ? -1.2 : 0.0, 1.2)
             .toDouble();
     final angleRadians = _measuredAngleRadians;
     final angularVelocity = _estimatedAngularVelocityRadiansPerSecond;
 
     final nearHanging = _wrap(angleRadians - math.pi).abs() < 0.12;
+    final wrappedAngle = _wrap(angleRadians);
     var acceleration = 0.0;
-    if (nearHanging &&
+    if (!_catchArmed && wrappedAngle.abs() < swingFallKickAngleRadians) {
+      // Rod is still near upright and must be let down: accelerate the cart away from its lean.
+      final fallSign = wrappedAngle == 0 ? _kickDirection : wrappedAngle.sign;
+      acceleration =
+          -fallSign * swingFallKickAccelerationMetersPerSecondSquared;
+    } else if (nearHanging &&
         angularVelocity.abs() < swingRestAngularVelocityRadiansPerSecond) {
       // Hanging at rest gives no pumping direction: kick toward the rail centre (direction fixed when swing-up starts).
       acceleration =
@@ -323,7 +416,9 @@ class CartPoleSimulator {
                   math.cos(angleRadians) /
                   swingRestAngularVelocityRadiansPerSecond)
               .clamp(-1.0, 1.0);
-      final pumpStrength = math.min(1.0, swingEnergyGain * energyDeficitRatio);
+      final pumpStrength = (swingEnergyGain * energyDeficitRatio)
+          .clamp(_lowEnergyPhase ? -1.0 : 0.0, 1.0)
+          .toDouble();
       acceleration =
           -swingMaxPumpAccelerationMetersPerSecondSquared *
           pumpStrength *
@@ -362,7 +457,43 @@ class CartPoleSimulator {
         )
         .toDouble();
 
-    // Force that yields this cart acceleration given the rod's reaction.
+    return _forceForAcceleration(acceleration);
+  }
+
+  /// Gentle speed- and acceleration-limited position controller (jog and centring).
+  double _positionControlForce(double targetMeters) {
+    final error = targetMeters - _cartPositionMeters;
+    final speedLimit = math.min(
+      gentleMaxSpeedMetersPerSecond,
+      math.min(
+        math.sqrt(
+          2 * gentleBrakingAccelerationMetersPerSecondSquared * error.abs(),
+        ),
+        gentlePositionGainPerSecond * error.abs(),
+      ),
+    );
+    final desiredSpeed = error.sign * speedLimit;
+    final acceleration =
+        (gentleSpeedGainPerSecond *
+                (desiredSpeed - _cartVelocityMetersPerSecond))
+            .clamp(
+              -gentleMaxAccelerationMetersPerSecondSquared,
+              gentleMaxAccelerationMetersPerSecondSquared,
+            )
+            .toDouble();
+    // Feed forward the rail friction so the cart does not stall short of the target.
+    final frictionFeedForward =
+        railCoulombFrictionNewtons *
+        (error / gentleFrictionFeedForwardMeters).clamp(-1.0, 1.0);
+    return (_forceForAcceleration(acceleration) + frictionFeedForward)
+        .clamp(-commandedForceLimitNewtons, commandedForceLimitNewtons)
+        .toDouble();
+  }
+
+  /// Force that yields this cart acceleration given the rod's reaction.
+  double _forceForAcceleration(double acceleration) {
+    final angleRadians = _measuredAngleRadians;
+    final angularVelocity = _estimatedAngularVelocityRadiansPerSecond;
     final cosine = math.cos(angleRadians);
     final sine = math.sin(angleRadians);
     final rodAngularAcceleration =

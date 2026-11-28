@@ -21,6 +21,82 @@ Telemetry _run(
   return simulator.telemetry;
 }
 
+/// What happened between a swing_up command from upright and the catch.
+class _SwingUpOutcome {
+  double caughtAtSeconds = double.nan;
+  double angleSpanDegrees = 0;
+  int bottomCrossings = 0;
+  double maxSwingFromHangingDegrees = 0;
+  double maxCartSpeedMetersPerSecond = 0;
+  bool sawFault = false;
+}
+
+_SwingUpOutcome _swingUpFromUpright(double cartPositionNormalized) {
+  final simulator = CartPoleSimulator(
+    initialCartPositionNormalized: cartPositionNormalized,
+    initialRodAngleDegrees: 2,
+    initialMode: PendulumMode.stabilize,
+  );
+  _run(simulator, 2);
+  expect(simulator.handleCommand(const Command.swingUp(1)).accepted, isTrue);
+  expect(simulator.mode, PendulumMode.swingUp);
+
+  final outcome = _SwingUpOutcome();
+  final startSeconds = simulator.elapsedSeconds;
+  var previousAngleDegrees = simulator.telemetry.rodAngleDegrees;
+  var unwrappedDegrees = 0.0;
+  var minimumUnwrappedDegrees = 0.0;
+  var maximumUnwrappedDegrees = 0.0;
+  var reachedBottom = false;
+  var caught = false;
+  _run(
+    simulator,
+    20,
+    onStep: (telemetry) {
+      if (caught) return;
+      var delta = telemetry.rodAngleDegrees - previousAngleDegrees;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      if (previousAngleDegrees * telemetry.rodAngleDegrees < 0 &&
+          previousAngleDegrees.abs() > 90 &&
+          telemetry.rodAngleDegrees.abs() > 90) {
+        outcome.bottomCrossings++;
+      }
+      previousAngleDegrees = telemetry.rodAngleDegrees;
+      unwrappedDegrees += delta;
+      minimumUnwrappedDegrees = math.min(
+        minimumUnwrappedDegrees,
+        unwrappedDegrees,
+      );
+      maximumUnwrappedDegrees = math.max(
+        maximumUnwrappedDegrees,
+        unwrappedDegrees,
+      );
+      outcome.angleSpanDegrees =
+          maximumUnwrappedDegrees - minimumUnwrappedDegrees;
+      if (telemetry.rodAngleDegrees.abs() > 150) reachedBottom = true;
+      // Swing amplitude is measured while swinging low, before the final run-up.
+      if (reachedBottom &&
+          outcome.bottomCrossings < swingLowEnergyBottomCrossings) {
+        outcome.maxSwingFromHangingDegrees = math.max(
+          outcome.maxSwingFromHangingDegrees,
+          180 - telemetry.rodAngleDegrees.abs(),
+        );
+      }
+      outcome.maxCartSpeedMetersPerSecond = math.max(
+        outcome.maxCartSpeedMetersPerSecond,
+        telemetry.cartVelocityNormalizedPerSecond.abs() * railHalfTravelMeters,
+      );
+      if (telemetry.fault != null) outcome.sawFault = true;
+      if (telemetry.mode == PendulumMode.stabilize) {
+        caught = true;
+        outcome.caughtAtSeconds = simulator.elapsedSeconds - startSeconds;
+      }
+    },
+  );
+  return outcome;
+}
+
 void main() {
   group('stabilize', () {
     test('keeps the rod within 10 degrees for 10 s from a 5 degree offset', () {
@@ -365,15 +441,211 @@ void main() {
     });
   });
 
+  group('swing-up from upright and hold_upright from anywhere', () {
+    test('swing_up from stabilize swings visibly, then is caught without a loop', () {
+      final outcome = _swingUpFromUpright(0);
+      // ignore: avoid_print
+      print(
+        'MEASURED swing-up from upright: caught after ${outcome.caughtAtSeconds} s, '
+        '${outcome.bottomCrossings} bottom crossings, swing up to '
+        '${outcome.maxSwingFromHangingDegrees.toStringAsFixed(1)} deg from hanging, '
+        'angle span ${outcome.angleSpanDegrees.toStringAsFixed(1)} deg, '
+        'max cart speed ${outcome.maxCartSpeedMetersPerSecond.toStringAsFixed(2)} m/s',
+      );
+      expect(outcome.caughtAtSeconds.isNaN, isFalse);
+      expect(outcome.caughtAtSeconds, inInclusiveRange(3, 20));
+      expect(outcome.sawFault, isFalse);
+      // Never over the top before the catch: the unwrapped angle covers less than a turn.
+      expect(outcome.angleSpanDegrees, lessThan(360));
+      expect(outcome.bottomCrossings, greaterThanOrEqualTo(2));
+      expect(outcome.maxSwingFromHangingDegrees, greaterThan(60));
+      expect(
+        outcome.maxCartSpeedMetersPerSecond,
+        lessThanOrEqualTo(swingMaxSpeedMetersPerSecond),
+      );
+    });
+
+    for (final cartPosition in [-0.4, 0.4]) {
+      test(
+        'swing_up from upright with the cart at $cartPosition has no fault',
+        () {
+          final outcome = _swingUpFromUpright(cartPosition);
+          expect(outcome.sawFault, isFalse);
+          expect(outcome.caughtAtSeconds.isNaN, isFalse);
+          expect(outcome.angleSpanDegrees, lessThan(360));
+        },
+      );
+    }
+
+    test(
+      'hold_upright from hanging at +0.5 centres first, then stabilizes',
+      () {
+        final simulator = CartPoleSimulator(initialCartPositionNormalized: 0.5);
+        expect(
+          simulator.handleCommand(const Command.holdUpright(1)).accepted,
+          isTrue,
+        );
+        var centredBeforeRise = false;
+        var risen = false;
+        var stabilizedAtSeconds = double.nan;
+        var sawFault = false;
+        _run(
+          simulator,
+          25,
+          onStep: (telemetry) {
+            if (telemetry.fault != null) sawFault = true;
+            if (!risen && telemetry.rodAngleDegrees.abs() < 90) risen = true;
+            final cartMeters =
+                telemetry.cartPositionNormalized * railHalfTravelMeters;
+            if (!risen && cartMeters.abs() < 0.02) centredBeforeRise = true;
+            if (stabilizedAtSeconds.isNaN &&
+                telemetry.mode == PendulumMode.stabilize) {
+              stabilizedAtSeconds = simulator.elapsedSeconds;
+            }
+          },
+        );
+        // ignore: avoid_print
+        print(
+          'MEASURED hold_upright from +0.5 hanging: stabilize at '
+          '$stabilizedAtSeconds s',
+        );
+        expect(centredBeforeRise, isTrue);
+        expect(sawFault, isFalse);
+        expect(simulator.mode, PendulumMode.stabilize);
+        expect(simulator.telemetry.rodAngleDegrees.abs(), lessThan(10));
+      },
+    );
+
+    test(
+      'hold_upright while stabilizing at target 0.5 returns the cart to 0',
+      () {
+        final simulator = CartPoleSimulator(
+          initialRodAngleDegrees: 2,
+          initialMode: PendulumMode.stabilize,
+        );
+        simulator.handleCommand(const Command.setTarget(1, 0.5));
+        _run(simulator, 5);
+        expect(simulator.telemetry.cartPositionNormalized, closeTo(0.5, 0.05));
+        expect(
+          simulator.handleCommand(const Command.holdUpright(2)).accepted,
+          isTrue,
+        );
+        expect(simulator.telemetry.targetCartPositionNormalized, 0);
+        _run(simulator, 6);
+        expect(simulator.mode, PendulumMode.stabilize);
+        expect(
+          simulator.telemetry.cartPositionNormalized.abs(),
+          lessThan(0.05),
+        );
+      },
+    );
+
+    test('idle after Dik tut stays idle for 10 s and never restarts', () {
+      for (final startUpright in [true, false]) {
+        final simulator = CartPoleSimulator(
+          initialCartPositionNormalized: startUpright ? 0 : 0.3,
+          initialRodAngleDegrees: startUpright ? 2 : 178,
+          initialMode: startUpright
+              ? PendulumMode.stabilize
+              : PendulumMode.idle,
+        );
+        simulator.handleCommand(const Command.holdUpright(1));
+        _run(simulator, 1.5);
+        simulator.handleCommand(const Command.idle(2));
+        var leftIdle = false;
+        _run(
+          simulator,
+          10,
+          onStep: (telemetry) {
+            if (telemetry.mode != PendulumMode.idle) leftIdle = true;
+          },
+        );
+        expect(leftIdle, isFalse);
+        expect(simulator.mode, PendulumMode.idle);
+      }
+    });
+
+    test('idle during the centring phase stays idle', () {
+      final simulator = CartPoleSimulator(initialCartPositionNormalized: 0.5);
+      simulator.handleCommand(const Command.holdUpright(1));
+      _run(simulator, 1);
+      simulator.handleCommand(const Command.idle(2));
+      _run(simulator, 10);
+      expect(simulator.mode, PendulumMode.idle);
+    });
+  });
+
+  group('idle jog', () {
+    test('set_target 0.5 in idle moves the cart with the rod hanging free', () {
+      final simulator = CartPoleSimulator();
+      final ack = simulator.handleCommand(const Command.setTarget(1, 0.5));
+      expect(ack.accepted, isTrue);
+      expect(simulator.telemetry.targetCartPositionNormalized, 0.5);
+      var maxSwingDegrees = 0.0;
+      var modeChanged = false;
+      var reachedAtSeconds = double.nan;
+      _run(
+        simulator,
+        5,
+        onStep: (telemetry) {
+          maxSwingDegrees = math.max(
+            maxSwingDegrees,
+            180 - telemetry.rodAngleDegrees.abs(),
+          );
+          if (telemetry.mode != PendulumMode.idle) modeChanged = true;
+          if (reachedAtSeconds.isNaN &&
+              (telemetry.cartPositionNormalized - 0.5).abs() < 0.03) {
+            reachedAtSeconds = simulator.elapsedSeconds;
+          }
+        },
+      );
+      // ignore: avoid_print
+      print(
+        'MEASURED jog to 0.5: reached at $reachedAtSeconds s, '
+        'rod swing $maxSwingDegrees deg',
+      );
+      expect(simulator.telemetry.cartPositionNormalized, closeTo(0.5, 0.03));
+      expect(modeChanged, isFalse);
+      expect(maxSwingDegrees, lessThan(20));
+    });
+
+    test('set_target is clamped to 0.9 in idle', () {
+      final simulator = CartPoleSimulator();
+      simulator.handleCommand(const Command.setTarget(1, 5));
+      expect(simulator.telemetry.targetCartPositionNormalized, 0.9);
+    });
+
+    test('an idle cart without a received target keeps motor off', () {
+      final simulator = CartPoleSimulator(initialCartPositionNormalized: 0.4);
+      _run(simulator, 3);
+      expect(simulator.telemetry.cartPositionNormalized, closeTo(0.4, 1e-3));
+    });
+
+    test('idle command stops the jog', () {
+      final simulator = CartPoleSimulator();
+      simulator.handleCommand(const Command.setTarget(1, 0.8));
+      _run(simulator, 1);
+      simulator.handleCommand(const Command.idle(2));
+      _run(simulator, 3);
+      final settled = simulator.telemetry.cartPositionNormalized;
+      _run(simulator, 3);
+      expect(
+        simulator.telemetry.cartPositionNormalized,
+        closeTo(settled, 1e-3),
+      );
+      expect(settled, lessThan(0.75));
+    });
+  });
+
   group('modes and acks', () {
     test(
-      'hold_upright is rejected while hanging and accepted near upright',
+      'hold_upright from hanging starts swing-up, near upright stabilizes',
       () {
         final hanging = CartPoleSimulator();
-        final rejected = hanging.handleCommand(const Command.holdUpright(1));
-        expect(rejected.accepted, isFalse);
-        expect(rejected.reason, 'rod_not_upright');
-        expect(rejected.id, 1);
+        final ack = hanging.handleCommand(const Command.holdUpright(1));
+        expect(ack.accepted, isTrue);
+        expect(ack.id, 1);
+        expect(hanging.mode, PendulumMode.swingUp);
 
         final upright = CartPoleSimulator(initialRodAngleDegrees: 3);
         expect(
@@ -384,11 +656,32 @@ void main() {
       },
     );
 
-    test('set_target is rejected outside stabilize', () {
-      final simulator = CartPoleSimulator();
-      final ack = simulator.handleCommand(const Command.setTarget(5, 0.2));
+    test('hold_upright and swing_up are rejected in emergency stop', () {
+      final simulator = CartPoleSimulator(initialRodAngleDegrees: 3);
+      simulator.handleCommand(const Command.emergencyStop(1));
+      for (final command in const [
+        Command.holdUpright(2),
+        Command.swingUp(3),
+      ]) {
+        final ack = simulator.handleCommand(command);
+        expect(ack.accepted, isFalse);
+        expect(ack.reason, 'not_idle');
+      }
+    });
+
+    test('set_target is rejected in swing_up and emergency_stop', () {
+      final swinging = CartPoleSimulator();
+      swinging.handleCommand(const Command.swingUp(1));
+      final ack = swinging.handleCommand(const Command.setTarget(5, 0.2));
       expect(ack.accepted, isFalse);
       expect(ack.reason, 'not_stabilizing');
+
+      final stopped = CartPoleSimulator();
+      stopped.handleCommand(const Command.emergencyStop(1));
+      expect(
+        stopped.handleCommand(const Command.setTarget(2, 0.2)).accepted,
+        isFalse,
+      );
     });
 
     test('emergency_stop holds until idle is sent', () {
@@ -433,5 +726,78 @@ void main() {
       expect(simulator.elapsedSeconds, closeTo(1, 0.0015));
       expect(simulator.telemetry.rodAngleDegrees.isFinite, isTrue);
     });
+  });
+
+  group('reported target and rail limits', () {
+    test(
+      'target_x is 0 during centring and swing_up, not the old jog target',
+      () {
+        final simulator = CartPoleSimulator();
+        simulator.handleCommand(const Command.setTarget(1, 0.6));
+        _run(simulator, 4);
+        expect(simulator.telemetry.targetCartPositionNormalized, 0.6);
+
+        simulator.handleCommand(const Command.holdUpright(2));
+        expect(simulator.mode, PendulumMode.swingUp);
+        expect(simulator.telemetry.targetCartPositionNormalized, 0);
+        _run(simulator, 2);
+        expect(simulator.telemetry.targetCartPositionNormalized, 0);
+      },
+    );
+
+    test('target_x follows the cart in idle without a jog', () {
+      final simulator = CartPoleSimulator(initialCartPositionNormalized: 0.3);
+      expect(
+        simulator.telemetry.targetCartPositionNormalized,
+        closeTo(0.3, 1e-9),
+      );
+      simulator.handleCommand(const Command.setTarget(1, 0.6));
+      simulator.handleCommand(const Command.idle(2));
+      _run(simulator, 1);
+      expect(
+        simulator.telemetry.targetCartPositionNormalized,
+        closeTo(simulator.telemetry.cartPositionNormalized, 1e-9),
+      );
+    });
+
+    test('the 0.9 clamp keeps an idle jog off the limit switch', () {
+      final simulator = CartPoleSimulator(initialCartPositionNormalized: 0.85);
+      simulator.handleCommand(const Command.setTarget(1, 5));
+      var sawFault = false;
+      _run(
+        simulator,
+        10,
+        onStep: (telemetry) {
+          if (telemetry.fault != null) sawFault = true;
+        },
+      );
+      expect(sawFault, isFalse);
+      expect(simulator.mode, PendulumMode.idle);
+      expect(simulator.telemetry.cartPositionNormalized, closeTo(0.9, 0.03));
+      expect(0.9 * railHalfTravelMeters, lessThan(limitSwitchPositionMeters));
+    });
+
+    for (final cartPosition in [-0.9, 0.9]) {
+      test('centring from the cart at $cartPosition raises no limit fault', () {
+        final simulator = CartPoleSimulator(
+          initialCartPositionNormalized: cartPosition,
+        );
+        simulator.handleCommand(const Command.holdUpright(1));
+        var sawFault = false;
+        _run(
+          simulator,
+          12,
+          onStep: (telemetry) {
+            if (telemetry.fault != null) sawFault = true;
+          },
+        );
+        expect(sawFault, isFalse);
+        expect(
+          simulator.telemetry.cartPositionNormalized.abs() *
+              railHalfTravelMeters,
+          lessThan(0.05),
+        );
+      });
+    }
   });
 }

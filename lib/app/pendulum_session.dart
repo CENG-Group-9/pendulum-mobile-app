@@ -72,6 +72,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   double? _smoothedRollDegrees;
   DateTime? _lastTickAt;
   bool _wasStabilizing = false;
+  bool _wasMovable = false;
 
   Command? _pendingEmergencyStop;
   int _emergencyAttempts = 0;
@@ -98,6 +99,32 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     return _now().difference(receivedAt) <= staleTelemetryAfter;
   }
 
+  PendulumMode? get _freshMode {
+    final receivedAt = _telemetryReceivedAt;
+    if (_telemetry == null || receivedAt == null) return null;
+    if (_now().difference(receivedAt) > staleTelemetryAfter) return null;
+    return _telemetry?.mode;
+  }
+
+  /// Sola / Sağa / Merkeze al / Eğim modu work in fresh `idle` and `stabilize`.
+  bool get canMoveCart {
+    final mode = _freshMode;
+    return !_emergencyNotCleared &&
+        (mode == PendulumMode.idle || mode == PendulumMode.stabilize);
+  }
+
+  /// An emergency stop is pending or acknowledged and Durdur has not released it yet.
+  bool get _emergencyNotCleared =>
+      _pendingEmergencyStop != null ||
+      _emergencyState == EmergencyStopState.pending ||
+      _emergencyState == EmergencyStopState.acknowledged;
+
+  /// True while Dik tut is on (fresh `stabilize` or `swing_up`): pressing it again switches it off.
+  bool get isHoldingUpright {
+    final mode = _freshMode;
+    return mode == PendulumMode.stabilize || mode == PendulumMode.swingUp;
+  }
+
   Future<void> start() {
     if (!_observingLifecycle) {
       _observingLifecycle = true;
@@ -117,6 +144,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _clearFeedback();
     _releaseInputs();
     _wasStabilizing = false;
+    _wasMovable = false;
     notifyListeners();
 
     await _detachLink();
@@ -136,8 +164,34 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void swingUp() =>
       _sendLabeledCommand(Command.swingUp(_idGenerator.next()), 'Swing-up');
 
-  void holdUpright() =>
+  /// Toggle: switches holding off with `idle` while it is on, otherwise sends `hold_upright`.
+  void holdUpright() {
+    final reason = blockedReason(ControlAction.holdUpright);
+    if (reason != null) {
+      reportBlocked('Dik tut', reason);
+      return;
+    }
+    if (isHoldingUpright) {
+      _releaseInputs();
+      _sendLabeledCommand(Command.idle(_idGenerator.next()), 'Dik tut kapat');
+    } else {
       _sendLabeledCommand(Command.holdUpright(_idGenerator.next()), 'Dik tut');
+    }
+  }
+
+  String? _cartMoveBlockedReason() {
+    if (canMoveCart) return null;
+    if (_emergencyNotCleared) return "Önce Durdur'a basın";
+    switch (_freshMode) {
+      case PendulumMode.swingUp:
+        return 'Swing-up sürüyor';
+      case PendulumMode.fault:
+      case PendulumMode.emergencyStop:
+        return "Önce Durdur'a basın";
+      default:
+        return 'Önce sarkaç dik olmalı';
+    }
+  }
 
   /// Turkish reason why [action] cannot run now, or null when it can.
   String? blockedReason(ControlAction action) {
@@ -147,17 +201,25 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     switch (action) {
       case ControlAction.swingUp:
-      case ControlAction.holdUpright:
       case ControlAction.stop:
+        return null;
+      case ControlAction.holdUpright:
+        // Dik tut may send `idle`, which would release an emergency stop: never guess.
+        if (_emergencyNotCleared) return "Önce Durdur'a basın";
+        final mode = _freshMode;
+        if (mode == null) return 'Telemetri yok';
+        if (mode == PendulumMode.emergencyStop || mode == PendulumMode.fault) {
+          return "Önce Durdur'a basın";
+        }
         return null;
       case ControlAction.holdMove:
         if (_tiltEnabled) return 'Eğim modu açıkken kullanılamaz';
-        return isStabilizing ? null : 'Önce sarkaç dik olmalı';
+        return _cartMoveBlockedReason();
       case ControlAction.centerTarget:
-        return isStabilizing ? null : 'Önce sarkaç dik olmalı';
+        return _cartMoveBlockedReason();
       case ControlAction.tilt:
         if (_tiltEnabled) return null;
-        return isStabilizing ? null : 'Önce sarkaç dik olmalı';
+        return _cartMoveBlockedReason();
     }
   }
 
@@ -187,7 +249,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void centerTarget() {
-    if (!isStabilizing) return;
+    if (!canMoveCart) return;
     _holdController.setTarget(0);
     _sendLabeledCommand(
       Command.setTarget(_idGenerator.next(), 0),
@@ -228,11 +290,12 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void startHold(HoldDirection direction) {
-    if (_tiltEnabled || !isLinkConnected || !isStabilizing) return;
-    _holdController.startHold(
-      direction,
-      _telemetry?.targetCartPositionNormalized ?? 0,
-    );
+    if (_tiltEnabled || !isLinkConnected || !canMoveCart) return;
+    // Idle jog starts from where the cart is; stabilize continues from the reported target.
+    final startTarget = _telemetry?.mode == PendulumMode.idle
+        ? _telemetry?.cartPositionNormalized
+        : _telemetry?.targetCartPositionNormalized;
+    _holdController.startHold(direction, startTarget ?? 0);
     _lastTickAt = _now();
     notifyListeners();
   }
@@ -246,7 +309,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void toggleTilt() {
     if (_tiltEnabled) {
       _setTiltEnabled(false);
-    } else if (isLinkConnected && isStabilizing) {
+    } else if (isLinkConnected && canMoveCart) {
       _setTiltEnabled(true);
     }
   }
@@ -259,7 +322,10 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void _handleTelemetry(Telemetry telemetry) {
     _telemetry = telemetry;
     _telemetryReceivedAt = _now();
-    if (telemetry.mode != PendulumMode.stabilize) _releaseInputs();
+    if (telemetry.mode != PendulumMode.stabilize &&
+        telemetry.mode != PendulumMode.idle) {
+      _releaseInputs();
+    }
     notifyListeners();
   }
 
@@ -376,11 +442,13 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
           );
 
     final stabilizing = isStabilizing;
-    if (stabilizing != _wasStabilizing) {
+    final movable = canMoveCart;
+    if (stabilizing != _wasStabilizing || movable != _wasMovable) {
       _wasStabilizing = stabilizing;
+      _wasMovable = movable;
       notifyListeners();
     }
-    if (!isLinkConnected || !stabilizing) {
+    if (!isLinkConnected || !movable) {
       if (_holdController.isHolding || _tiltEnabled) _releaseInputs();
       return;
     }

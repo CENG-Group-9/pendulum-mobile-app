@@ -19,8 +19,10 @@ flutter run
 
 - Simulation (default): choose "Simülasyon". A built-in cart-pole model runs at 50 Hz
   and behaves like the firmware (idle / swing_up / stabilize / emergency_stop, acks,
-  target clamp +-0.9). It starts hanging down: press "Swing-up", then use "Sola" /
-  "Sağa" / "Merkeze al". No hardware needed.
+  target clamp +-0.9). It starts hanging down: "Sola" / "Sağa" / "Merkeze al" move the cart
+  right away (also while hanging), "Swing-up" swings the rod up (from upright it first lets it
+  down), "Dik tut" centres the cart and brings the rod upright from any state and switches off
+  when pressed again. No hardware needed.
 - ESP32: join the Wi-Fi `Pendulum-G9`, then choose "ESP32". The app connects to
   `ws://192.168.4.1:80/ws`, sends a heartbeat every 200 ms and reconnects on loss.
 

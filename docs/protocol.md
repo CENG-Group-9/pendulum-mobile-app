@@ -67,9 +67,9 @@ Every command carries an increasing integer `id`.
 
 | `command` | Extra fields | Effect on ESP32 |
 |---|---|---|
-| `swing_up` | none | Start swing-up, then switch to `stabilize` |
-| `hold_upright` | none | Enter `stabilize` with the target at the current cart position (only accepted when the rod is near upright) |
-| `set_target` | `target_cart_position_normalized` | Move the stabilized cart to this position. ESP32 clamps to ±0.9 |
+| `swing_up` | none | Start swing-up, then switch to `stabilize`. Accepted from `idle` and `stabilize` too: from upright the catch is disarmed until the rod has been below horizontal (abs(angle) > 90 deg) once, so the rod is let down and first swings at low energy (about 90 deg from hanging, 4 passes through the bottom) with no loop over the top, then is pumped up and caught again at the centre |
+| `hold_upright` | none | Accepted in every mode except `emergency_stop` / `fault` (`not_idle`). Stabilizing: target set to 0. Rod near upright (15 deg or less): enter `stabilize`, target 0. Otherwise: `swing_up` with a centring phase first (cart moves to 0 with a gentle speed- and acceleration-limited controller, about 0.3 m/s and 0.6 m/s^2, until it is at rest and the rod has settled), then the normal swing-up (it also starts after the cart has sat centred for 5 s even if the rod has not settled); the catch enters `stabilize` with target 0 |
+| `set_target` | `target_cart_position_normalized` | In `stabilize`: move the stabilized cart to this position. In `idle`: jog, the cart moves there with the same gentle controller and the rod hangs free, mode stays `idle`; the motor stays energised holding the jog target until `idle` (Durdur) or `emergency_stop` is sent again (an idle cart that never received a target keeps the motor off). Rejected with `not_stabilizing` in `swing_up`, `emergency_stop`, `fault`. ESP32 clamps to ±0.9 |
 | `idle` | none | Motor off gently, controller stops |
 | `emergency_stop` | none | Motor off at once, mode `emergency_stop` until `idle` is sent |
 
@@ -77,10 +77,16 @@ Every command carries an increasing integer `id`.
 { "type": "command", "id": 17, "command": "set_target", "target_cart_position_normalized": 0.35 }
 ```
 
-Left / right buttons (agreed meaning: move the cart while the rod stays upright)
+Left / right buttons (move the cart, in `idle` and in `stabilize`)
 are implemented on the phone as `set_target`: while a button is held the phone
-moves the target at a fixed speed and sends `set_target` at 20 Hz. Phone tilt
-mode uses the same command.
+moves the target at a fixed speed and sends `set_target` at 20 Hz. In `idle` the
+target starts from the current cart position. Phone tilt mode and "Merkeze al"
+use the same command. All of them are blocked in `swing_up` ("Swing-up sürüyor"),
+and released when the mode leaves `idle` / `stabilize`.
+
+"Dik tut" is a toggle on the phone: while the mode is `stabilize` or `swing_up`
+pressing it sends `idle` (status line "Dik tut kapat"); in any other mode it sends
+`hold_upright`. Nothing restarts by itself after `idle`.
 
 ### `heartbeat`
 
@@ -97,6 +103,9 @@ stabilizing; it does not drop the rod).
 - Limit switches and travel limits are enforced by the ESP32.
 - `set_target` is clamped by the ESP32 regardless of what the phone sends.
 - Link loss never leaves the cart moving.
+- Jogging in `idle` is limited to the gentle speed and acceleration, and stops with `idle`
+  or `emergency_stop`. A swing-up from upright cannot be caught before the rod has been
+  below horizontal once.
 
 ## Open questions for the embedded team
 
@@ -106,3 +115,5 @@ stabilizing; it does not drop the rod).
    motor, so cart position comes from step counting + limit-switch homing?
 4. Should `hold_upright` be allowed from the phone, or only from the PC?
 5. Max cart speed for `set_target` moves.
+6. Is jogging in idle (`set_target` while `idle`) OK for the firmware, or should it be a separate mode? In particular: (a) the motor stays energised holding the jog target in `idle` until `idle` / Durdur is sent again, and (b) the centring phase of `hold_upright` has a 5 s timeout (swing-up starts after the cart has sat centred that long even if the rod is still swinging).
+7. Telemetry `target_cart_position_normalized`: the simulator reports 0 during centring and `swing_up` (where the catch will hold it), the jog target while jogging, and the current cart position in `idle` without a jog. Same in the firmware?
