@@ -40,7 +40,7 @@ class _PendulumAppState extends State<PendulumApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Ters Sarkaç',
+      title: 'Inverted Pendulum',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
         useMaterial3: true,

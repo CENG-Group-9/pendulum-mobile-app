@@ -2,15 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/command_feedback.dart';
 
-/// Turkish reason for a rejected command (`ack.reason` from the firmware), without a prefix.
+/// Reason for a rejected command (`ack.reason` from the firmware), without a prefix.
 String? rejectionReasonText(String? reason) {
   switch (reason) {
     case 'rod_not_upright':
-      return 'çubuk dik değil';
+      return 'rod not upright';
     case 'not_stabilizing':
-      return 'önce dengeye geçin (Dik tut veya Swing-up)';
+      return 'switch to balancing first (Hold upright or Swing-up)';
     case 'not_idle':
-      return 'önce Durdur ile boşta konuma geçin';
+      return 'press Stop first to go idle';
     case null:
       return null;
     default:
@@ -33,22 +33,22 @@ class CommandStatusLine extends StatelessWidget {
     String? trailing;
     switch (current?.status) {
       case null:
-        text = 'Henüz komut gönderilmedi';
+        text = 'No command sent yet';
         color = colors.onSurfaceVariant;
       case CommandFeedbackStatus.sent:
-        text = 'Gönderildi: ${current!.label}';
+        text = 'Sent: ${current!.label}';
         color = colors.onSurface;
       case CommandFeedbackStatus.accepted:
-        text = '✓ Kabul edildi';
+        text = '✓ Accepted';
         color = Colors.green.shade700;
         trailing = current!.label;
       case CommandFeedbackStatus.rejected:
         final reason = rejectionReasonText(current!.message);
-        text = reason == null ? '✗ Reddedildi' : '✗ Reddedildi: $reason';
+        text = reason == null ? '✗ Rejected' : '✗ Rejected: $reason';
         color = Colors.red.shade700;
         trailing = current.label;
       case CommandFeedbackStatus.blocked:
-        text = current!.message ?? 'Şu an kullanılamaz';
+        text = current!.message ?? 'Not available right now';
         color = Colors.orange.shade800;
     }
     return Container(

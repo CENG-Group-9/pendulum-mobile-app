@@ -99,4 +99,84 @@ void main() {
       },
     );
   });
+
+  group('moveTowardTarget', () {
+    test('steps toward the goal and stops exactly on it', () {
+      expect(moveTowardTarget(0, 1, 0.1), closeTo(0.1, 1e-12));
+      expect(moveTowardTarget(0, -1, 0.1), closeTo(-0.1, 1e-12));
+      expect(moveTowardTarget(0.95, 1, 0.1), 1);
+      expect(moveTowardTarget(0.3, 0.3, 0.1), 0.3);
+    });
+  });
+
+  group('TiltController', () {
+    test('has no target before the first sample', () {
+      final controller = TiltController();
+      expect(controller.hasSample, isFalse);
+      expect(controller.levelRollDegrees, isNull);
+      expect(controller.targetNormalized, isNull);
+      expect(controller.setLevel(), isFalse);
+    });
+
+    test('the first sample is taken as is', () {
+      final controller = TiltController()..addSample(12, 0);
+      expect(controller.levelRollDegrees, 12);
+      expect(controller.targetNormalized, targetFromRollDegrees(12));
+    });
+
+    test('low-pass reaches 63 percent of a step after one time constant', () {
+      final controller = TiltController()..addSample(0, 0);
+      const stepSeconds = 0.01;
+      final steps = (tiltSmoothingTimeConstantSeconds / stepSeconds).round();
+      for (var index = 0; index < steps; index++) {
+        controller.addSample(20, stepSeconds);
+      }
+      expect(controller.levelRollDegrees, closeTo(20 * (1 - 1 / 2.71828), 0.1));
+    });
+
+    test('low-pass result does not depend on how the time is sliced', () {
+      final coarse = TiltController()..addSample(0, 0);
+      final fine = TiltController()..addSample(0, 0);
+      coarse.addSample(20, 0.1);
+      for (var index = 0; index < 10; index++) {
+        fine.addSample(20, 0.01);
+      }
+      expect(coarse.levelRollDegrees, closeTo(fine.levelRollDegrees!, 1e-9));
+    });
+
+    test('a single noisy sample moves the roll only a little', () {
+      final controller = TiltController()..addSample(0, 0);
+      controller.addSample(10, 0.05);
+      expect(controller.levelRollDegrees, lessThan(3.5));
+      expect(controller.levelRollDegrees, greaterThan(0));
+    });
+
+    test('does not move for zero or negative time', () {
+      final controller = TiltController()..addSample(5, 0);
+      controller.addSample(30, 0);
+      controller.addSample(30, -1);
+      expect(controller.levelRollDegrees, 5);
+    });
+
+    test('set level stores the current roll as zero offset', () {
+      final controller = TiltController()..addSample(15, 0);
+      expect(controller.setLevel(), isTrue);
+      expect(controller.zeroOffsetDegrees, 15);
+      expect(controller.levelRollDegrees, 0);
+      expect(controller.targetNormalized, 0);
+      // 15 degrees to the right of the new level.
+      controller.addSample(30, 10);
+      expect(controller.levelRollDegrees, closeTo(15, 0.01));
+      expect(controller.targetNormalized, targetFromRollDegrees(15));
+    });
+
+    test('a level phone held at a comfortable angle gives target zero', () {
+      final controller = TiltController()..addSample(-20, 0);
+      controller.setLevel();
+      for (var index = 0; index < 20; index++) {
+        controller.addSample(-20 + 2, 0.05);
+      }
+      expect(controller.targetNormalized, 0);
+    });
+  });
 }

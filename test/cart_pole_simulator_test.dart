@@ -97,6 +97,33 @@ _SwingUpOutcome _swingUpFromUpright(double cartPositionNormalized) {
   return outcome;
 }
 
+/// Runs [command] until the catch (or [limitSeconds]), then holds [holdSeconds]; null if all went well.
+String? _catchAndHold(
+  CartPoleSimulator simulator,
+  Command command, {
+  required double limitSeconds,
+  required double holdSeconds,
+}) {
+  simulator.handleCommand(command);
+  var caught = false;
+  final stepCount = (limitSeconds / _stepSeconds).round();
+  for (var index = 0; index < stepCount && !caught; index++) {
+    simulator.step(_stepSeconds);
+    final telemetry = simulator.telemetry;
+    if (telemetry.fault != null) return 'fault ${telemetry.fault} before catch';
+    caught = telemetry.mode == PendulumMode.stabilize;
+  }
+  if (!caught) return 'never caught';
+  final holdStepCount = (holdSeconds / _stepSeconds).round();
+  for (var index = 0; index < holdStepCount; index++) {
+    simulator.step(_stepSeconds);
+    if (simulator.mode != PendulumMode.stabilize) {
+      return 'lost the rod: ${simulator.fault}';
+    }
+  }
+  return null;
+}
+
 void main() {
   group('stabilize', () {
     test('keeps the rod within 10 degrees for 10 s from a 5 degree offset', () {
@@ -194,7 +221,7 @@ void main() {
   });
 
   group('swing_up', () {
-    test('is a gentle stepper swing-up: 3-6 s, 3-5 growing swings, <= 1 m/s, <= 300 mm', () {
+    test('swing-up from hanging: a few growing swings, within the motor top speed and the rail', () {
       final simulator = CartPoleSimulator();
       expect(
         simulator.handleCommand(const Command.swingUp(1)).accepted,
@@ -262,12 +289,22 @@ void main() {
         greaterThan(0),
         reason: 'never reached stabilize',
       );
-      expect(reachedStabilizeAt, inInclusiveRange(3, 6));
-      // The run includes the 4 s after the catch, so the catch itself is gentle too.
-      expect(peakSpeedMetersPerSecond, lessThanOrEqualTo(1.0));
-      expect(peakTravelMeters, lessThanOrEqualTo(0.3));
       final swings = reversals / 2;
-      expect(swings, inInclusiveRange(3, 5));
+      // ignore: avoid_print
+      print(
+        'MEASURED swing-up from hanging: stabilize at $reachedStabilizeAt s, '
+        '$swings swings, peak cart speed '
+        '${peakSpeedMetersPerSecond.toStringAsFixed(2)} m/s, peak travel '
+        '${peakTravelMeters.toStringAsFixed(3)} m',
+      );
+      expect(reachedStabilizeAt, inInclusiveRange(4, 9));
+      // The speed fade keeps the whole run (swing-up, the catch and the balancing after it) below its hard limit.
+      expect(
+        peakSpeedMetersPerSecond,
+        lessThanOrEqualTo(swingMaxSpeedMetersPerSecond),
+      );
+      expect(peakTravelMeters, lessThanOrEqualTo(0.25));
+      expect(swings, inInclusiveRange(4, 6));
       final fullRotations =
           (highestUnwrappedDegrees - lowestUnwrappedDegrees) / 360;
       expect(fullRotations, lessThanOrEqualTo(1), reason: 'no spinning');
@@ -276,7 +313,7 @@ void main() {
       expect(simulator.telemetry.rodAngleDegrees.abs(), lessThan(5));
     });
 
-    test('catches within 8 s without a limit hit from every start', () {
+    test('catches within 9 s without a limit hit from every start', () {
       const starts = [
         (cart: 0.0, angle: 178.0),
         (cart: 0.4, angle: 170.0),
@@ -295,7 +332,7 @@ void main() {
         var peakSpeedMetersPerSecond = 0.0;
         _run(
           simulator,
-          8,
+          9,
           onStep: (telemetry) {
             expect(telemetry.fault, isNull, reason: 'start $start');
             peakSpeedMetersPerSecond = math.max(
@@ -311,8 +348,75 @@ void main() {
         expect(caughtAt, greaterThan(0), reason: 'start $start never caught');
         expect(simulator.mode, PendulumMode.stabilize, reason: 'start $start');
         expect(simulator.telemetry.fault, isNull);
-        expect(peakSpeedMetersPerSecond, lessThanOrEqualTo(1.0));
+        expect(
+          peakSpeedMetersPerSecond,
+          lessThanOrEqualTo(swingMaxSpeedMetersPerSecond),
+          reason: 'start $start',
+        );
       }
+    });
+  });
+
+  group('catch sweeps (seeded)', () {
+    test('100 random hanging starts are all caught and held for 8 s', () {
+      final random = math.Random(7);
+      final failures = <String>[];
+      for (var index = 0; index < 100; index++) {
+        final cart = (random.nextDouble() * 2 - 1) * 0.9;
+        // A quarter of the starts begin far from hanging (+-90 degrees).
+        final spreadDegrees = index % 4 == 0 ? 90 : 12;
+        final angle = 180 + (random.nextDouble() * 2 - 1) * spreadDegrees;
+        final failure = _catchAndHold(
+          CartPoleSimulator(
+            initialCartPositionNormalized: cart,
+            initialRodAngleDegrees: angle,
+          ),
+          const Command.swingUp(1),
+          limitSeconds: 20,
+          holdSeconds: 8,
+        );
+        if (failure != null) failures.add('cart $cart angle $angle: $failure');
+      }
+      expect(failures, isEmpty);
+    });
+
+    test('30 swing-ups from upright are all caught again and held for 8 s', () {
+      final random = math.Random(11);
+      final failures = <String>[];
+      for (var index = 0; index < 30; index++) {
+        final cart = (random.nextDouble() * 2 - 1) * 0.9;
+        final simulator = CartPoleSimulator(
+          initialCartPositionNormalized: cart,
+          initialRodAngleDegrees: (random.nextDouble() * 2 - 1) * 4,
+          initialMode: PendulumMode.stabilize,
+        );
+        _run(simulator, 2);
+        final failure = _catchAndHold(
+          simulator,
+          const Command.swingUp(1),
+          limitSeconds: 25,
+          holdSeconds: 8,
+        );
+        if (failure != null) failures.add('cart $cart: $failure');
+      }
+      expect(failures, isEmpty);
+    });
+
+    test('hold_upright from hanging at the rail ends and centre holds 8 s', () {
+      final failures = <String>[];
+      for (final cart in [-0.9, -0.5, 0.0, 0.5, 0.9]) {
+        final failure = _catchAndHold(
+          CartPoleSimulator(
+            initialCartPositionNormalized: cart,
+            initialRodAngleDegrees: 178,
+          ),
+          const Command.holdUpright(1),
+          limitSeconds: 30,
+          holdSeconds: 8,
+        );
+        if (failure != null) failures.add('cart $cart: $failure');
+      }
+      expect(failures, isEmpty);
     });
   });
 
@@ -382,6 +486,40 @@ void main() {
       expect(last.mode, PendulumMode.stabilize);
       expect(last.cartPositionNormalized, closeTo(0.5, 0.05));
     });
+
+    test('settles within 2 % of a 0.5 target step in 3 s', () {
+      final simulator = CartPoleSimulator(
+        initialRodAngleDegrees: 1,
+        initialMode: PendulumMode.stabilize,
+      );
+      _run(simulator, 2);
+      simulator.handleCommand(const Command.setTarget(1, 0.5));
+      var lastOutsideSeconds = 0.0;
+      var peakSpeedMetersPerSecond = 0.0;
+      final startSeconds = simulator.elapsedSeconds;
+      _run(
+        simulator,
+        8,
+        onStep: (telemetry) {
+          if ((telemetry.cartPositionNormalized - 0.5).abs() > 0.02) {
+            lastOutsideSeconds = simulator.elapsedSeconds - startSeconds;
+          }
+          peakSpeedMetersPerSecond = math.max(
+            peakSpeedMetersPerSecond,
+            telemetry.cartVelocityNormalizedPerSecond.abs() *
+                railHalfTravelMeters,
+          );
+        },
+      );
+      // ignore: avoid_print
+      print(
+        'MEASURED 0.5 step: settled within 2 % after $lastOutsideSeconds s, '
+        'peak cart speed ${peakSpeedMetersPerSecond.toStringAsFixed(2)} m/s',
+      );
+      expect(lastOutsideSeconds, lessThan(3));
+      // A 0.5 step is a 0.21 m move: the ramped target keeps the cart well below the motor top speed.
+      expect(peakSpeedMetersPerSecond, lessThanOrEqualTo(0.35));
+    });
   });
 
   group('rig model', () {
@@ -413,7 +551,8 @@ void main() {
       () {
         final simulator = CartPoleSimulator(
           initialCartPositionNormalized: 0.99,
-          initialRodAngleDegrees: -60,
+          initialRodAngleDegrees: 30,
+          initialMode: PendulumMode.stabilize,
         );
         Telemetry? atFirstFault;
         _run(
@@ -428,16 +567,68 @@ void main() {
         expect(atFirstFault, isNotNull);
         expect(atFirstFault!.fault, 'limit_switch_right');
         expect(atFirstFault!.cartPositionNormalized, closeTo(1, 0.0015));
-        expect(atFirstFault!.cartVelocityNormalizedPerSecond, 0);
+        // The reported speed is the firmware's low-pass estimate: it still shows the speed from
+        // before the stop in the first tick and has died out 0.3 s later.
+        _run(simulator, 0.3);
+        expect(
+          simulator.telemetry.cartVelocityNormalizedPerSecond,
+          closeTo(0, 0.05),
+        );
         expect(simulator.mode, PendulumMode.fault);
+        // The old idle rod drop (-60 deg at the end, no drive) cannot reach the rail end any more:
+        // the 25 g rod faces a 2.8 kg cart (reflected rotor inertia), gearbox friction and idle drag.
       },
     );
 
-    test('rod and cart parameters match the rig', () {
-      expect(rodMassKilograms, closeTo(0.143, 0.001));
-      expect(tipDiscMassKilograms, closeTo(0.06, 0.005));
-      expect(cartMassKilograms, inInclusiveRange(0.8, 1.0));
-      expect(maximumDriveForceNewtons, closeTo(1.45 / 0.0064, 1e-9));
+    test('rod, cart and motor parameters match the new hardware', () {
+      expect(rodLengthMeters, 0.33);
+      expect(rodDiameterMeters, 0.006);
+      expect(rodMassKilograms, closeTo(0.025, 0.001));
+      expect(pendulumMassKilograms, rodMassKilograms);
+      expect(pendulumCentreOfMassMeters, rodLengthMeters / 2);
+      expect(
+        pendulumInertiaKilogramMetersSquared,
+        closeTo(rodMassKilograms * 0.33 * 0.33 / 3, 1e-12),
+      );
+      expect(cartMassKilograms, inInclusiveRange(0.25, 0.35));
+      expect(pulleyRadiusMeters, closeTo(0.00637, 1e-5));
+      expect(maximumCartSpeedMetersPerSecond, closeTo(0.67, 0.01));
+      expect(motorEncoderCountsPerRevolution, 440);
+      expect(motorReflectedMassKilograms, closeTo(2.47, 0.05));
+      // Ideal motor: Kt = Ke, so the stall torque is Kt times the stall current.
+      expect(
+        motorTorqueConstantNewtonMetersPerAmpere,
+        motorBackEmfConstantVoltSecondsPerRadian,
+      );
+      expect(motorTorqueConstantNewtonMetersPerAmpere, closeTo(0.1146, 1e-4));
+      expect(motorStallTorqueNewtonMeters, closeTo(0.344, 0.001));
+      // Stall force at the belt: stall torque / pulley radius.
+      expect(
+        forcePerVoltNewtons * motorSupplyVolts,
+        closeTo(motorStallTorqueNewtonMeters / pulleyRadiusMeters, 1e-9),
+      );
+    });
+
+    test('reported cart position is quantised to the motor encoder counts', () {
+      final simulator = CartPoleSimulator(initialCartPositionNormalized: 0.2);
+      simulator.handleCommand(const Command.setTarget(1, 0.5));
+      var sawIntermediate = false;
+      _run(
+        simulator,
+        3,
+        onStep: (telemetry) {
+          final counts =
+              telemetry.cartPositionNormalized *
+              railHalfTravelMeters /
+              cartMetersPerEncoderCount;
+          expect(counts, closeTo(counts.roundToDouble(), 1e-6));
+          if (telemetry.cartPositionNormalized > 0.25 &&
+              telemetry.cartPositionNormalized < 0.45) {
+            sawIntermediate = true;
+          }
+        },
+      );
+      expect(sawIntermediate, isTrue);
     });
   });
 
@@ -453,12 +644,15 @@ void main() {
         'max cart speed ${outcome.maxCartSpeedMetersPerSecond.toStringAsFixed(2)} m/s',
       );
       expect(outcome.caughtAtSeconds.isNaN, isFalse);
-      expect(outcome.caughtAtSeconds, inInclusiveRange(3, 20));
+      expect(outcome.caughtAtSeconds, inInclusiveRange(5, 10));
       expect(outcome.sawFault, isFalse);
       // Never over the top before the catch: the unwrapped angle covers less than a turn.
       expect(outcome.angleSpanDegrees, lessThan(360));
-      expect(outcome.bottomCrossings, greaterThanOrEqualTo(2));
-      expect(outcome.maxSwingFromHangingDegrees, greaterThan(60));
+      expect(
+        outcome.bottomCrossings,
+        greaterThanOrEqualTo(swingLowEnergyBottomCrossings),
+      );
+      expect(outcome.maxSwingFromHangingDegrees, inInclusiveRange(80, 130));
       expect(
         outcome.maxCartSpeedMetersPerSecond,
         lessThanOrEqualTo(swingMaxSpeedMetersPerSecond),
@@ -540,7 +734,7 @@ void main() {
       },
     );
 
-    test('idle after Dik tut stays idle for 10 s and never restarts', () {
+    test('idle after Hold upright stays idle for 10 s and never restarts', () {
       for (final startUpright in [true, false]) {
         final simulator = CartPoleSimulator(
           initialCartPositionNormalized: startUpright ? 0 : 0.3,
@@ -606,7 +800,7 @@ void main() {
       );
       expect(simulator.telemetry.cartPositionNormalized, closeTo(0.5, 0.03));
       expect(modeChanged, isFalse);
-      expect(maxSwingDegrees, lessThan(20));
+      expect(maxSwingDegrees, lessThan(12));
     });
 
     test('set_target is clamped to 0.9 in idle', () {

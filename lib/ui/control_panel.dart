@@ -3,15 +3,23 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/command_feedback.dart';
 import '../app/pendulum_session.dart';
 import '../control/target_logic.dart';
 import '../protocol/protocol.dart';
 
-/// Buttons that drive the pendulum through [PendulumSession].
+/// Fallback and mode buttons that drive the pendulum through [PendulumSession].
 class ControlPanel extends StatelessWidget {
-  const ControlPanel({super.key, required this.session});
+  const ControlPanel({
+    super.key,
+    required this.session,
+    this.includeEmergencyStop = true,
+  });
 
   final PendulumSession session;
+
+  /// False when the page shows [EmergencyStopButton] itself, pinned outside a scroll area.
+  final bool includeEmergencyStop;
 
   @override
   Widget build(BuildContext context) {
@@ -22,12 +30,26 @@ class ControlPanel extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: _holdButton('Sola', Icons.arrow_back, HoldDirection.left),
+              child: _holdButton('Left', Icons.arrow_back, HoldDirection.left),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ControlButton(
+                label: 'Center',
+                style: ControlButtonStyle.tonal,
+                fontSize: 18,
+                blockedReason: session.blockedReason(
+                  ControlAction.centerTarget,
+                ),
+                onBlockedTap: (reason) =>
+                    session.reportBlocked('Center', reason),
+                onPressed: session.centerTarget,
+              ),
             ),
             const SizedBox(width: 8),
             Expanded(
               child: _holdButton(
-                'Sağa',
+                'Right',
                 Icons.arrow_forward,
                 HoldDirection.right,
               ),
@@ -39,11 +61,11 @@ class ControlPanel extends StatelessWidget {
           children: [
             Expanded(
               child: ControlButton(
-                label: 'Dik tut',
+                label: 'Hold upright',
                 isActive: session.isHoldingUpright,
                 blockedReason: session.blockedReason(ControlAction.holdUpright),
                 onBlockedTap: (reason) =>
-                    session.reportBlocked('Dik tut', reason),
+                    session.reportBlocked('Hold upright', reason),
                 onPressed: session.holdUpright,
               ),
             ),
@@ -61,53 +83,19 @@ class ControlPanel extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: ControlButton(
-                label: 'Merkeze al',
-                style: ControlButtonStyle.tonal,
-                blockedReason: session.blockedReason(
-                  ControlAction.centerTarget,
-                ),
-                onBlockedTap: (reason) =>
-                    session.reportBlocked('Merkeze al', reason),
-                onPressed: session.centerTarget,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: ControlButton(
-                label: 'Eğim modu',
-                style: ControlButtonStyle.tonal,
-                isActive: session.tiltEnabled,
-                blockedReason: session.blockedReason(ControlAction.tilt),
-                onBlockedTap: (reason) =>
-                    session.reportBlocked('Eğim modu', reason),
-                onPressed: session.toggleTilt,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: ControlButton(
-                label: 'Durdur',
+                label: 'Stop',
                 style: ControlButtonStyle.outlined,
                 blockedReason: session.blockedReason(ControlAction.stop),
-                onBlockedTap: (reason) =>
-                    session.reportBlocked('Durdur', reason),
+                onBlockedTap: (reason) => session.reportBlocked('Stop', reason),
                 onPressed: session.stop,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        ControlButton(
-          label: 'ACİL DUR',
-          style: ControlButtonStyle.danger,
-          height: 64,
-          heavyHaptic: true,
-          onPressed: session.emergencyStop,
-        ),
+        if (includeEmergencyStop) ...[
+          const SizedBox(height: 8),
+          EmergencyStopButton(session: session),
+        ],
       ],
     );
   }
@@ -118,12 +106,29 @@ class ControlPanel extends StatelessWidget {
       icon: icon,
       style: ControlButtonStyle.tonal,
       fontSize: 18,
-      height: 56,
       isActive: session.holdDirection == direction,
       blockedReason: session.blockedReason(ControlAction.holdMove),
       onBlockedTap: (reason) => session.reportBlocked(label, reason),
       onPressed: () => session.startHold(direction),
       onReleased: session.stopHold,
+    );
+  }
+}
+
+/// The big red button; never blocked.
+class EmergencyStopButton extends StatelessWidget {
+  const EmergencyStopButton({super.key, required this.session});
+
+  final PendulumSession session;
+
+  @override
+  Widget build(BuildContext context) {
+    return ControlButton(
+      label: emergencyStopLabel,
+      style: ControlButtonStyle.danger,
+      height: 64,
+      heavyHaptic: true,
+      onPressed: session.emergencyStop,
     );
   }
 }

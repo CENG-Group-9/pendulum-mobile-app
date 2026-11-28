@@ -2,10 +2,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../link/simulation_constants.dart';
 import '../protocol/protocol.dart';
 import 'twin_projection.dart';
 
-/// Draws the real rig (stand, rail, motor, belt, end stops, cart, rod) with an orbit camera.
+/// Draws the real rig (stand, V-slot rail, DC gear motor, belt, end stops, plate cart on V-wheels,
+/// angle encoder, aluminium rod) with an orbit camera.
 ///
 /// Every face and line goes into one list that is sorted far to near (painter's algorithm),
 /// so the drawing stays correct from any viewing angle. Long parts are split into short
@@ -40,12 +42,26 @@ class TwinPainter extends CustomPainter {
   static const double _footHeightMeters = 0.02;
   static const double _footDepthMeters = 0.24;
   static const double _cartWidthMeters = 0.09;
-  static const double _cartHeightMeters = 0.04;
-  static const double _cartDepthMeters = 0.08;
+  static const double _cartPlateThicknessMeters = 0.006;
+  static const double _cartPlateDepthMeters = 0.075;
+  static const double _wheelRadiusMeters = 0.012;
+  static const double _wheelThicknessMeters = 0.008;
+  static const double _wheelOffsetXMeters = 0.03;
+  static const double _wheelOffsetZMeters = 0.022;
+  // Plate centre: on top of the four wheels that ride on the rail.
+  static const double _cartPlateCentreYMeters =
+      railTopHeightMeters +
+      2 * _wheelRadiusMeters +
+      _cartPlateThicknessMeters / 2;
+  static const double _encoderRadiusMeters = 0.02;
+  static const double _encoderBodyLengthMeters = 0.035;
+  static const double _encoderShaftRadiusMeters = 0.003;
+  static const double _encoderShaftLengthMeters = 0.011;
   static const double _beltHeightMeters = 0.478;
-  static const double _pulleyRadiusMeters = 0.0064;
-  static const double _tipDiscThicknessMeters = 0.0025;
+  // JGB37-520 gear motor: 37 mm diameter, gearbox 25 mm, motor can 50 mm, encoder cap 15 mm.
+  static const double _motorRadiusMeters = 0.0185;
   static const int _railSegmentCount = 8;
+  static const double _lineDepthBiasMeters = 0.01;
   static const int _beltSegmentCount = 20;
   static const WorldPoint _lightDirection = WorldPoint(-0.35, 0.8, 0.5);
 
@@ -53,8 +69,12 @@ class TwinPainter extends CustomPainter {
   static const Color _standColor = Color(0xFF5D6872);
   static const Color _motorColor = Color(0xFF30363C);
   static const Color _cartColor = Color(0xFF2F7DD1);
-  static const Color _brassColor = Color(0xFFC9A24A);
-  static const Color _discColor = Color(0xFFB8862F);
+  static const Color _aluminiumColor = Color(0xFFD3DAE1);
+  // Dark edge so the thin rod reads on light and dark backgrounds.
+  static const Color _rodOutlineColor = Color(0xFF2C333A);
+  static const Color _slotColor = Color(0xFF3A4048);
+  static const Color _wheelColor = Color(0xFF1F2328);
+  static const Color _encoderColor = Color(0xFF9A8F6A);
   static const Color _endStopColor = Color(0xFFC0392B);
   static const Color _bumperColor = Color(0xFF1E1E1E);
   static const Color _targetColor = Color(0xFFF1C40F);
@@ -139,16 +159,29 @@ class TwinPainter extends CustomPainter {
       double widthMeters,
       Color color, {
       double minimumPixels = 1.5,
+      double depthBias = 0,
+      Color? outlineColor,
+      double outlinePixels = 1.5,
     }) {
       final first = camera.project(start);
       final second = camera.project(end);
-      final depth = (first.depth + second.depth) / 2;
+      final depth = (first.depth + second.depth) / 2 - depthBias;
       final pixels = math.max(
         minimumPixels,
         widthMeters * camera.pixelsPerMeterAt(depth),
       );
       items.add(
         _DrawItem(depth, (canvas) {
+          if (outlineColor != null) {
+            canvas.drawLine(
+              first.offset,
+              second.offset,
+              Paint()
+                ..color = outlineColor
+                ..strokeWidth = pixels + 2 * outlinePixels
+                ..strokeCap = StrokeCap.round,
+            );
+          }
           canvas.drawLine(
             first.offset,
             second.offset,
@@ -213,6 +246,41 @@ class TwinPainter extends CustomPainter {
       _steelColor,
       splitX: _railSegmentCount,
     );
+    // V-slot lines: one slot on the front face, two on the top face (20x40 profile).
+    const railTopY = railTopHeightMeters + 0.0005;
+    const railFrontZ = _railProfileDepthMeters / 2 + 0.0005;
+    for (var piece = 0; piece < _railSegmentCount; piece++) {
+      final startX =
+          -_railHalfLengthMeters +
+          railTotalLengthMeters * piece / _railSegmentCount;
+      final endX =
+          -_railHalfLengthMeters +
+          railTotalLengthMeters * (piece + 1) / _railSegmentCount;
+      addLine(
+        WorldPoint(
+          startX,
+          railTopHeightMeters - _railProfileHeightMeters / 2,
+          railFrontZ,
+        ),
+        WorldPoint(
+          endX,
+          railTopHeightMeters - _railProfileHeightMeters / 2,
+          railFrontZ,
+        ),
+        0.006,
+        _slotColor,
+        depthBias: _lineDepthBiasMeters,
+      );
+      for (final slotZ in [-0.01, 0.01]) {
+        addLine(
+          WorldPoint(startX, railTopY, slotZ),
+          WorldPoint(endX, railTopY, slotZ),
+          0.006,
+          _slotColor,
+          depthBias: _lineDepthBiasMeters,
+        );
+      }
+    }
 
     // End stops (red plate) with rubber bumpers, where the cart edge stops at +-420 mm.
     for (final side in [-1.0, 1.0]) {
@@ -240,19 +308,43 @@ class TwinPainter extends CustomPainter {
       );
     }
 
-    // Motor block at the right end (NEMA 23), idler at the left end, GT2 belt between them.
+    // DC gear motor at the right end (gearbox, motor can, Hall encoder cap behind the pulley),
+    // idler at the left end, GT2 belt between them.
     const pulleyCentreXMeters = _railHalfLengthMeters + 0.025;
-    addBox(
-      const WorldPoint(pulleyCentreXMeters, _beltHeightMeters, -0.045),
-      0.056,
-      0.056,
-      0.076,
+    const motorCentre = WorldPoint(pulleyCentreXMeters, _beltHeightMeters, 0);
+    const motorAxis = WorldPoint(0, 0, 1);
+    addDisc(
+      WorldPoint(motorCentre.x, motorCentre.y, -0.02),
+      motorAxis,
+      _motorRadiusMeters,
+      0.025,
+      _steelColor,
+    );
+    addDisc(
+      WorldPoint(motorCentre.x, motorCentre.y, -0.0575),
+      motorAxis,
+      _motorRadiusMeters,
+      0.05,
       _motorColor,
+    );
+    addDisc(
+      WorldPoint(motorCentre.x, motorCentre.y, -0.0925),
+      motorAxis,
+      _motorRadiusMeters * 0.9,
+      0.015,
+      _standColor,
+    );
+    addBox(
+      WorldPoint(motorCentre.x, motorCentre.y, -0.0345),
+      0.05,
+      0.05,
+      0.003,
+      _standColor,
     );
     addDisc(
       const WorldPoint(pulleyCentreXMeters, _beltHeightMeters, 0),
       const WorldPoint(0, 0, 1),
-      _pulleyRadiusMeters * 1.4,
+      pulleyRadiusMeters * 1.4,
       0.012,
       _steelColor,
     );
@@ -266,12 +358,12 @@ class TwinPainter extends CustomPainter {
     addDisc(
       const WorldPoint(-pulleyCentreXMeters, _beltHeightMeters, 0),
       const WorldPoint(0, 0, 1),
-      _pulleyRadiusMeters * 1.4,
+      pulleyRadiusMeters * 1.4,
       0.012,
       _steelColor,
     );
     for (final runSide in [-1.0, 1.0]) {
-      final runHeight = _beltHeightMeters + runSide * _pulleyRadiusMeters;
+      final runHeight = _beltHeightMeters + runSide * pulleyRadiusMeters;
       for (var piece = 0; piece < _beltSegmentCount; piece++) {
         final startX =
             -pulleyCentreXMeters +
@@ -298,28 +390,76 @@ class TwinPainter extends CustomPainter {
       _targetColor,
     );
 
-    // Cart, pivot arm, bearing hub.
+    // 3D-printed gantry plate on four V-wheels, belt clamp, angle encoder at the pivot.
     final cartX = cartPositionNormalized * railHalfTravelMeters;
-    final cartCentreY = railTopHeightMeters + _cartHeightMeters / 2;
+    final cartCentreY = _cartPlateCentreYMeters;
     final cartColor = _cartColor.withValues(alpha: opacity);
+    final wheelColor = _wheelColor.withValues(alpha: opacity);
     addBox(
       WorldPoint(cartX, cartCentreY, 0),
       _cartWidthMeters,
-      _cartHeightMeters,
-      _cartDepthMeters,
+      _cartPlateThicknessMeters,
+      _cartPlateDepthMeters,
       cartColor,
     );
-    final armColor = _standColor.withValues(alpha: opacity);
-    addBox(WorldPoint(cartX, cartCentreY, 0.0525), 0.02, 0.02, 0.045, armColor);
+    for (final sideX in [-1.0, 1.0]) {
+      for (final sideZ in [-1.0, 1.0]) {
+        addDisc(
+          WorldPoint(
+            cartX + sideX * _wheelOffsetXMeters,
+            railTopHeightMeters + _wheelRadiusMeters,
+            sideZ * _wheelOffsetZMeters,
+          ),
+          const WorldPoint(0, 0, 1),
+          _wheelRadiusMeters,
+          _wheelThicknessMeters,
+          wheelColor,
+        );
+      }
+    }
     addBox(
-      WorldPoint(cartX, cartCentreY, pivotOffsetFromRailMeters - 0.015),
-      0.032,
-      0.032,
+      WorldPoint(cartX, _beltHeightMeters, 0),
       0.03,
+      0.02,
+      0.012,
+      _standColor.withValues(alpha: opacity),
+    );
+    final armColor = _standColor.withValues(alpha: opacity);
+    addBox(
+      WorldPoint(cartX, cartCentreY - 0.012, 0.045),
+      0.03,
+      0.016,
+      0.02,
       armColor,
     );
+    addDisc(
+      WorldPoint(
+        cartX,
+        cartCentreY,
+        pivotOffsetFromRailMeters - 0.015 - _encoderBodyLengthMeters / 2,
+      ),
+      const WorldPoint(0, 0, 1),
+      _encoderRadiusMeters,
+      _encoderBodyLengthMeters,
+      _encoderColor.withValues(alpha: opacity),
+    );
+    // Short shaft from the encoder body to the pivot hub.
+    addDisc(
+      WorldPoint(
+        cartX,
+        cartCentreY,
+        pivotOffsetFromRailMeters -
+            0.015 +
+            _encoderShaftLengthMeters / 2 -
+            0.001,
+      ),
+      const WorldPoint(0, 0, 1),
+      _encoderShaftRadiusMeters,
+      _encoderShaftLengthMeters,
+      _steelColor.withValues(alpha: opacity),
+    );
 
-    // Brass rod and tip disc.
+    // Uniform aluminium rod (no tip disc).
     final angleRadians = rodAngleDegrees * math.pi / 180;
     final pivot = WorldPoint(cartX, cartCentreY, pivotOffsetFromRailMeters);
     final rodAxis = WorldPoint(
@@ -337,15 +477,9 @@ class TwinPainter extends CustomPainter {
       pivot,
       tip,
       rodDiameterMeters,
-      _brassColor.withValues(alpha: opacity),
-      minimumPixels: 2,
-    );
-    addDisc(
-      tip,
-      rodAxis,
-      tipDiscDiameterMeters / 2,
-      _tipDiscThicknessMeters,
-      _discColor.withValues(alpha: opacity),
+      _aluminiumColor.withValues(alpha: opacity),
+      minimumPixels: 3,
+      outlineColor: _rodOutlineColor.withValues(alpha: opacity),
     );
     addDisc(
       pivot,
@@ -582,9 +716,7 @@ class TwinPainter extends CustomPainter {
       ]),
       shadowPaint,
     );
-    final cartShadow = onFloor(
-      WorldPoint(cartX, railTopHeightMeters + _cartHeightMeters / 2, 0),
-    );
+    final cartShadow = onFloor(WorldPoint(cartX, _cartPlateCentreYMeters, 0));
     canvas.drawPath(ellipse(cartShadow, 0.05, 0.035), shadowPaint);
     final first = camera.project(onFloor(pivot)).offset;
     final second = camera.project(onFloor(tip)).offset;
@@ -595,14 +727,6 @@ class TwinPainter extends CustomPainter {
         ..color = const Color(0x24000000)
         ..strokeWidth = 4
         ..strokeCap = StrokeCap.round,
-    );
-    canvas.drawPath(
-      ellipse(
-        onFloor(tip),
-        tipDiscDiameterMeters / 2,
-        tipDiscDiameterMeters / 3,
-      ),
-      shadowPaint,
     );
   }
 

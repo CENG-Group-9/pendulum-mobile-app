@@ -140,7 +140,7 @@ class _TwinViewState extends State<TwinView> {
               left: 8,
               bottom: 6,
               child: Text(
-                'Sürükle: döndür · Sıkıştır: yakınlaştır · Çift dokun: sıfırla',
+                'Drag: rotate · Pinch: zoom · Double-tap: reset',
                 style: TextStyle(
                   fontSize: 10,
                   color: Theme.of(context).colorScheme.onSurface

@@ -1,9 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pendulum_mobile_app/link/lqr_design.dart';
+import 'package:pendulum_mobile_app/link/simulation_constants.dart';
 
-/// Closed loop `A - B K` of the discretised model for a cart mass.
-List<List<double>> _closedLoop(List<double> gains, double cartMass) {
-  final (a, b) = discreteLinearModelFor(cartMass: cartMass);
+/// Closed loop `A - B K` of the discretised model for a motor rotor inertia.
+List<List<double>> _closedLoop(List<double> gains, double rotorInertia) {
+  final (a, b) = discreteLinearModelFor(rotorInertia: rotorInertia);
   return [
     for (var row = 0; row < 4; row++)
       [
@@ -19,16 +20,25 @@ void main() {
       final gains = lqrGains;
       expect(gains, hasLength(4));
       expect(gains.every((value) => value.isFinite), isTrue);
-      expect(spectralRadius(_closedLoop(gains, 0.9)), lessThan(1));
+      expect(
+        spectralRadius(
+          _closedLoop(gains, motorRotorInertiaKilogramMetersSquared),
+        ),
+        lessThan(1),
+      );
     });
 
     test('weight sweep stays stable', () {
-      void check(String name, List<double> Function() solve, double cartMass) {
+      void check(
+        String name,
+        List<double> Function() solve,
+        double rotorInertia,
+      ) {
         final gains = solve();
         expect(gains.every((value) => value.isFinite), isTrue, reason: name);
         // A garbage solution like [-8e-35, ..., -1679, -260] fails this.
         expect(
-          spectralRadius(_closedLoop(gains, cartMass)),
+          spectralRadius(_closedLoop(gains, rotorInertia)),
           lessThan(1),
           reason: name,
         );
@@ -40,17 +50,39 @@ void main() {
         check(
           'position $weight',
           () => solveLqrGains(positionWeight: weight),
-          0.9,
+          motorRotorInertiaKilogramMetersSquared,
         );
       }
       for (final weight in [60.0, 1000.0]) {
-        check('angle $weight', () => solveLqrGains(angleWeight: weight), 0.9);
+        check(
+          'angle $weight',
+          () => solveLqrGains(angleWeight: weight),
+          motorRotorInertiaKilogramMetersSquared,
+        );
       }
-      for (final weight in [0.002, 1.0]) {
-        check('force $weight', () => solveLqrGains(forceWeight: weight), 0.9);
+      for (final weight in [0.003, 3.0]) {
+        check(
+          'voltage $weight',
+          () => solveLqrGains(voltageWeight: weight),
+          motorRotorInertiaKilogramMetersSquared,
+        );
       }
-      for (final mass in [0.8, 1.0]) {
-        check('cart mass $mass', () => solveLqrGains(cartMass: mass), mass);
+      for (final inertia in [0.3e-6, 3e-6]) {
+        check(
+          'rotor inertia $inertia',
+          () => solveLqrGains(rotorInertia: inertia),
+          inertia,
+        );
+      }
+    });
+
+    test('nominal gains keep the loop stable over the rotor inertia range', () {
+      for (final inertia in [0.3e-6, 0.6e-6, 2e-6, 3e-6]) {
+        expect(
+          spectralRadius(_closedLoop(lqrGains, inertia)),
+          lessThan(1),
+          reason: 'rotor inertia $inertia',
+        );
       }
     });
 
@@ -103,10 +135,10 @@ void main() {
       expect(spectralRadius(product), lessThan(1));
     });
 
-    test('solver is stable for the cart mass range', () {
-      for (final mass in [0.8, 1.0]) {
+    test('solver is stable for the rotor inertia range', () {
+      for (final inertia in [0.3e-6, 3e-6]) {
         expect(
-          solveObserverGains(cartMass: mass).expand((row) => row),
+          solveObserverGains(rotorInertia: inertia).expand((row) => row),
           everyElement(predicate<double>((value) => value.isFinite)),
         );
       }

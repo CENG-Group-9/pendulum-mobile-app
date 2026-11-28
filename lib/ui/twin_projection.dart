@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import '../protocol/protocol.dart';
+
 /// A point in world metres: x right along the rail, y up from the table, z toward the viewer
 /// (front view).
 class WorldPoint {
@@ -54,7 +56,67 @@ class TwinCamera {
 
   static const WorldPoint lookAtPoint = WorldPoint(0, 0.46, 0.03);
   static const double distanceMeters = 2.6;
-  static const double visibleWidthMeters = 1.25;
+
+  /// Empty border kept around the fitted rig, as a fraction of the view size.
+  static const double fitMarginFraction = 0.04;
+
+  /// Plate centre height, where the rod pivot sits (rail top + wheels + plate).
+  static const double _pivotHeightMeters =
+      railTopHeightMeters + 2 * 0.012 + 0.006 / 2;
+
+  /// Points the default view must show: rail ends (with the drive pulley), foot bottoms and
+  /// the tip of an upright and of a hanging rod.
+  static const List<WorldPoint> fitPoints = [
+    WorldPoint(-railTotalLengthMeters / 2, railTopHeightMeters, 0),
+    WorldPoint(railTotalLengthMeters / 2, railTopHeightMeters, 0),
+    WorldPoint(-0.545, 0.478, 0),
+    WorldPoint(0.545, 0.478, 0),
+    WorldPoint(-0.385, 0, -0.12),
+    WorldPoint(-0.385, 0, 0.12),
+    WorldPoint(-0.335, 0, -0.12),
+    WorldPoint(-0.335, 0, 0.12),
+    WorldPoint(0.385, 0, -0.12),
+    WorldPoint(0.385, 0, 0.12),
+    WorldPoint(0.335, 0, -0.12),
+    WorldPoint(0.335, 0, 0.12),
+    WorldPoint(
+      0,
+      _pivotHeightMeters + rodLengthMeters,
+      pivotOffsetFromRailMeters,
+    ),
+    WorldPoint(
+      0,
+      _pivotHeightMeters - rodLengthMeters,
+      pivotOffsetFromRailMeters,
+    ),
+  ];
+
+  /// Extent of [fitPoints] at the default orientation with a focal length of 1:
+  /// (left, top, right, bottom) of the image plane, y pointing down. Computed once.
+  static final Rect _fitBounds = _computeFitBounds();
+
+  static Rect _computeFitBounds() {
+    const reference = TwinCamera(canvasSize: Size(1, 1));
+    final forward = reference._forward;
+    final right = reference._right;
+    final up = right.cross(forward);
+    final cameraPosition = reference.position;
+    var left = double.infinity;
+    var top = double.infinity;
+    var rightEdge = -double.infinity;
+    var bottom = -double.infinity;
+    for (final point in fitPoints) {
+      final relative = point - cameraPosition;
+      final depth = relative.dot(forward);
+      final x = relative.dot(right) / depth;
+      final y = -relative.dot(up) / depth;
+      left = math.min(left, x);
+      rightEdge = math.max(rightEdge, x);
+      top = math.min(top, y);
+      bottom = math.max(bottom, y);
+    }
+    return Rect.fromLTRB(left, top, rightEdge, bottom);
+  }
 
   final Size canvasSize;
   final double yawDegrees;
@@ -113,8 +175,16 @@ class TwinCamera {
   WorldPoint get _right =>
       _forward.cross(const WorldPoint(0, 1, 0)).normalized();
 
-  double get _focalLengthPixels =>
-      canvasSize.width * distanceMeters / visibleWidthMeters * zoom;
+  /// Focal length (pixels) at which the fitted rig fills the view with a margin, for any
+  /// aspect ratio; zoom scales it.
+  double get _focalLengthPixels {
+    final usable = 1 - 2 * fitMarginFraction;
+    final fit = math.min(
+      canvasSize.width * usable / _fitBounds.width,
+      canvasSize.height * usable / _fitBounds.height,
+    );
+    return fit * zoom;
+  }
 
   /// Pixels covered by one metre at the given depth.
   double pixelsPerMeterAt(double depth) => _focalLengthPixels / depth;
@@ -128,8 +198,12 @@ class TwinCamera {
     final scale = _focalLengthPixels / depth;
     return ProjectedPoint(
       Offset(
-        canvasSize.width / 2 + relative.dot(right) * scale,
-        canvasSize.height / 2 - relative.dot(up) * scale,
+        canvasSize.width / 2 +
+            (relative.dot(right) * scale -
+                _fitBounds.center.dx * _focalLengthPixels),
+        canvasSize.height / 2 -
+            (relative.dot(up) * scale +
+                _fitBounds.center.dy * _focalLengthPixels),
       ),
       depth,
     );

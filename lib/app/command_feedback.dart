@@ -1,3 +1,6 @@
+/// Button and status-line label of the emergency stop command; logic compares against this, not display text.
+const String emergencyStopLabel = 'EMERGENCY STOP';
+
 /// Where the last button command stands, shown in the status line under the twin.
 enum CommandFeedbackStatus { sent, accepted, rejected, blocked }
 
@@ -16,7 +19,7 @@ class CommandFeedback {
   /// Command id used to match the ack; null for blocked taps that sent nothing.
   final int? id;
 
-  /// Turkish reason for `rejected` and `blocked`.
+  /// Reason for `rejected` and `blocked`.
   final String? message;
 
   CommandFeedback copyWith({CommandFeedbackStatus? status, String? message}) =>

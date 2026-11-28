@@ -5,8 +5,8 @@ import '../protocol/physical_constants.dart';
 
 typedef _Matrix = List<List<double>>;
 
-/// Gains `[position, velocity, angle, angular velocity]` for `force = -gains . error`
-/// of the linearised cart-pole about the upright position (cart force is the input).
+/// Gains `[position, velocity, angle, angular velocity]` for `volts = -gains . error`
+/// of the linearised cart-pole about the upright position (motor voltage is the input).
 List<double> get lqrGains => _cachedGains ??= solveLqrGains();
 
 List<double>? _cachedGains;
@@ -34,42 +34,65 @@ _Matrix _transpose(_Matrix matrix) => [
 ];
 
 /// Steady-state Kalman gains, `[row][measurement]`, 5 x 2, for the discretised model
-/// augmented with a slowly varying force disturbance on the cart (rail friction, belt drag).
-/// The measurements are cart position (stepper count, exact) and rod angle (encoder,
+/// augmented with a slowly varying voltage disturbance on the cart (rail and gearbox friction).
+/// The measurements are cart position (motor Hall encoder, quantised) and rod angle (encoder,
 /// quantised). Noise levels come from the observer constants.
 List<List<double>> get observerGains =>
     _cachedObserverGains ??= solveObserverGains();
 
 List<List<double>>? _cachedObserverGains;
 
-/// Discrete `(stateTransition, inputTransition)` of the linearised cart-pole at the
-/// controller period, from the 2x2 mass matrix inverse and a Taylor series for the exponential.
+/// Discrete `(stateTransition, inputTransition)` of the linearised cart-pole driven by the DC
+/// motor (input = volts, back-EMF damping in the state matrix) at the controller period, from the
+/// 2x2 mass matrix inverse and a Taylor series for the exponential.
 (_Matrix, _Matrix) get discreteLinearModel => discreteLinearModelFor();
 
-/// [discreteLinearModel] for a given cart mass (the real carriage mass is only known to
-/// within 0.8 to 1.0 kg).
+/// [discreteLinearModel] for a given motor rotor inertia (an estimate: about 0.3e-6 to 3e-6 kg*m^2
+/// for a 520-size motor); it acts as extra cart mass on the belt, J * N^2 / r^2.
 (_Matrix, _Matrix) discreteLinearModelFor({
-  double cartMass = cartMassKilograms,
+  double rotorInertia = motorRotorInertiaKilogramMetersSquared,
 }) {
-  final totalMass = cartMass + pendulumMassKilograms;
+  final reflectedMass =
+      rotorInertia *
+      motorGearRatio *
+      motorGearRatio /
+      (pulleyRadiusMeters * pulleyRadiusMeters);
+  final totalMass = cartMassKilograms + reflectedMass + pendulumMassKilograms;
   const couplingMass = pendulumMassKilograms * pendulumCentreOfMassMeters;
   final determinant =
       totalMass * pendulumInertiaKilogramMetersSquared -
       couplingMass * couplingMass;
   const gravityTorqueGain = couplingMass * gravityMetersPerSecondSquared;
 
-  // State derivative = A * state + B * force.
+  // The motor force is forcePerVolt * V - backEmfDamping * velocity; the damping term lands in
+  // the same two rows as the force input.
+  final cartForceAcceleration =
+      pendulumInertiaKilogramMetersSquared / determinant;
+  final rodForceAcceleration = -couplingMass / determinant;
+  const damping = motorBackEmfDampingNewtonSecondsPerMeter;
+
+  // State derivative = A * state + B * volts.
   final stateMatrix = <List<double>>[
     [0, 1, 0, 0],
-    [0, 0, -couplingMass * gravityTorqueGain / determinant, 0],
+    [
+      0,
+      -damping * cartForceAcceleration,
+      -couplingMass * gravityTorqueGain / determinant,
+      0,
+    ],
     [0, 0, 0, 1],
-    [0, 0, totalMass * gravityTorqueGain / determinant, 0],
+    [
+      0,
+      -damping * rodForceAcceleration,
+      totalMass * gravityTorqueGain / determinant,
+      0,
+    ],
   ];
   final inputMatrix = <List<double>>[
     [0],
-    [pendulumInertiaKilogramMetersSquared / determinant],
+    [forcePerVoltNewtons * cartForceAcceleration],
     [0],
-    [-couplingMass / determinant],
+    [forcePerVoltNewtons * rodForceAcceleration],
   ];
 
   // exp(A dt) and the integral of exp(A s) B ds as Taylor series (dt is tiny).
@@ -101,9 +124,11 @@ List<List<double>>? _cachedObserverGains;
 
 /// Iterates the filter Riccati equation to steady state (runs once, a few milliseconds).
 /// Throws [StateError] if it does not converge or the error dynamics are not stable.
-List<List<double>> solveObserverGains({double cartMass = cartMassKilograms}) {
+List<List<double>> solveObserverGains({
+  double rotorInertia = motorRotorInertiaKilogramMetersSquared,
+}) {
   final (stateTransition4, inputTransition) = discreteLinearModelFor(
-    cartMass: cartMass,
+    rotorInertia: rotorInertia,
   );
   final stateTransition = [
     for (var row = 0; row < 5; row++)
@@ -206,11 +231,11 @@ List<double> solveLqrGains({
   double velocityWeight = lqrVelocityWeight,
   double angleWeight = lqrAngleWeight,
   double angularVelocityWeight = lqrAngularVelocityWeight,
-  double forceWeight = lqrForceWeight,
-  double cartMass = cartMassKilograms,
+  double voltageWeight = lqrVoltageWeight,
+  double rotorInertia = motorRotorInertiaKilogramMetersSquared,
 }) {
   final (stateTransition, inputTransition) = discreteLinearModelFor(
-    cartMass: cartMass,
+    rotorInertia: rotorInertia,
   );
 
   final stateWeights = [
@@ -230,7 +255,7 @@ List<double> solveLqrGains({
   for (var iteration = 0; iteration < 20000; iteration++) {
     final inputProjection = _multiply(inputTransposed, riccati);
     final denominator =
-        forceWeight + _multiply(inputProjection, inputTransition)[0][0];
+        voltageWeight + _multiply(inputProjection, inputTransition)[0][0];
     final gainRow = _scale(
       _multiply(inputProjection, stateTransition),
       1 / denominator,

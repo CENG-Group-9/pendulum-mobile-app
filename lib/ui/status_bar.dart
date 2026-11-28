@@ -6,11 +6,11 @@ import '../protocol/protocol.dart';
 String connectionLabel(LinkConnectionState state) {
   switch (state) {
     case LinkConnectionState.disconnected:
-      return 'Bağlantı yok';
+      return 'Not connected';
     case LinkConnectionState.connecting:
-      return 'Bağlanıyor...';
+      return 'Connecting...';
     case LinkConnectionState.connected:
-      return 'Bağlı';
+      return 'Connected';
   }
 }
 
@@ -19,15 +19,15 @@ String modeLabel(PendulumMode? mode) {
     case null:
       return '-';
     case PendulumMode.idle:
-      return 'Boşta';
+      return 'Idle';
     case PendulumMode.swingUp:
       return 'Swing-up';
     case PendulumMode.stabilize:
-      return 'Dengede';
+      return 'Balancing';
     case PendulumMode.emergencyStop:
-      return 'ACİL DUR';
+      return 'Emergency stop';
     case PendulumMode.fault:
-      return 'Arıza';
+      return 'Fault';
   }
 }
 
@@ -71,12 +71,12 @@ class StatusBar extends StatelessWidget {
                     Text(connectionLabel(connectionState)),
                   ],
                 ),
-                Text('Mod: ${modeLabel(current?.mode)}'),
+                Text('Mode: ${modeLabel(current?.mode)}'),
                 Text(
-                  'Kontrolcü: ${current?.controller.wireName.toUpperCase() ?? '-'}',
+                  'Controller: ${current?.controller.wireName.toUpperCase() ?? '-'}',
                 ),
                 Text(
-                  'Hata: ${fault ?? 'yok'}',
+                  'Fault: ${fault ?? 'none'}',
                   style: TextStyle(
                     color: fault == null ? null : Colors.red,
                     fontWeight: fault == null ? null : FontWeight.bold,
@@ -87,12 +87,12 @@ class StatusBar extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               current == null
-                  ? 'Veri bekleniyor...'
-                  : 'Konum ${current.cartPositionNormalized.toStringAsFixed(2)}'
-                        '   Hedef ${current.targetCartPositionNormalized.toStringAsFixed(2)}'
-                        '   Hız ${current.cartVelocityNormalizedPerSecond.toStringAsFixed(2)} /s\n'
-                        'Açı ${current.rodAngleDegrees.toStringAsFixed(1)}°'
-                        '   Açısal hız ${current.rodAngularVelocityDegreesPerSecond.toStringAsFixed(0)} °/s',
+                  ? 'Waiting for data...'
+                  : 'Position ${current.cartPositionNormalized.toStringAsFixed(2)}'
+                        '   Target ${current.targetCartPositionNormalized.toStringAsFixed(2)}'
+                        '   Speed ${current.cartVelocityNormalizedPerSecond.toStringAsFixed(2)} /s\n'
+                        'Angle ${current.rodAngleDegrees.toStringAsFixed(1)}°'
+                        '   Angular speed ${current.rodAngularVelocityDegreesPerSecond.toStringAsFixed(0)} °/s',
               style: const TextStyle(
                 fontFeatures: [FontFeature.tabularFigures()],
               ),

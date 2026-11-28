@@ -12,13 +12,29 @@ import 'command_feedback.dart';
 
 enum LinkKind { simulation, esp32 }
 
+/// Whether the phone delivers accelerometer events (checked once after start).
+enum TiltSensorStatus { checking, available, unavailable }
+
 /// Delivery state of the last emergency stop request.
 enum EmergencyStopState { none, pending, acknowledged, failed }
 
 /// Button actions that can be blocked, for the "why is it disabled" message.
-enum ControlAction { swingUp, holdUpright, stop, holdMove, centerTarget, tilt }
+enum ControlAction {
+  swingUp,
+  holdUpright,
+  stop,
+  holdMove,
+  centerTarget,
+  tilt,
+  setLevel,
+}
 
 typedef LinkFactory = PendulumLink Function(LinkKind kind);
+
+typedef AccelerometerStreamFactory = Stream<AccelerometerEvent> Function();
+
+Stream<AccelerometerEvent> createDefaultAccelerometerStream() =>
+    accelerometerEventStream(samplingPeriod: SensorInterval.uiInterval);
 
 PendulumLink createDefaultLink(LinkKind kind) {
   switch (kind) {
@@ -34,21 +50,25 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   PendulumSession({
     this.linkFactory = createDefaultLink,
     this.useAccelerometer = true,
+    this.accelerometerStreamFactory = createDefaultAccelerometerStream,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
-  static const double _tiltSmoothing = 0.3;
   static const double _maxTickSeconds = 0.2;
   static const Duration staleTelemetryAfter = Duration(milliseconds: 500);
   static const Duration emergencyRetryInterval = Duration(milliseconds: 200);
   static const int emergencyMaxAttempts = 10;
   static const Duration blockedMessageDuration = Duration(seconds: 4);
+  static const Duration sensorDetectionTimeout = Duration(seconds: 1);
+  static const Duration sensorStallAfter = Duration(milliseconds: 400);
 
   final LinkFactory linkFactory;
   final bool useAccelerometer;
+  final AccelerometerStreamFactory accelerometerStreamFactory;
   final DateTime Function() _now;
   final CommandIdGenerator _idGenerator = CommandIdGenerator();
   final HoldTargetController _holdController = HoldTargetController();
+  final TiltController _tiltController = TiltController();
 
   PendulumLink? _link;
   LinkKind _linkKind = LinkKind.simulation;
@@ -59,17 +79,25 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _targetTimer;
   Timer? _emergencyTimer;
   Timer? _feedbackTimer;
+  Timer? _sensorDetectionTimer;
 
   int _generation = 0;
   bool _disposed = false;
   bool _observingLifecycle = false;
+  bool _appResumed = true;
 
   Telemetry? _telemetry;
   DateTime? _telemetryReceivedAt;
   Ack? _lastAck;
   LinkConnectionState _connectionState = LinkConnectionState.disconnected;
   bool _tiltEnabled = false;
-  double? _smoothedRollDegrees;
+  bool _userSwitchedTiltOff = false;
+  bool _tiltAutoOnArmed = true;
+  bool _tiltRamping = false;
+  bool _tiltSampleDirty = false;
+  bool _sensorStarted = false;
+  DateTime? _lastAccelerometerAt;
+  TiltSensorStatus _tiltSensorStatus = TiltSensorStatus.checking;
   DateTime? _lastTickAt;
   bool _wasStabilizing = false;
   bool _wasMovable = false;
@@ -84,6 +112,13 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   Ack? get lastAck => _lastAck;
   LinkConnectionState get connectionState => _connectionState;
   bool get tiltEnabled => _tiltEnabled;
+  TiltSensorStatus get tiltSensorStatus => _tiltSensorStatus;
+
+  /// Smoothed phone roll relative to the "set level" zero, or null before the first sample.
+  double? get tiltRollDegrees => _tiltController.levelRollDegrees;
+
+  /// Target the current phone roll maps to, or null before the first sample.
+  double? get tiltTargetNormalized => _tiltController.targetNormalized;
   HoldDirection get holdDirection => _holdController.direction;
   EmergencyStopState get emergencyStopState => _emergencyState;
   CommandFeedback? get feedback => _feedback;
@@ -106,20 +141,20 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     return _telemetry?.mode;
   }
 
-  /// Sola / Sağa / Merkeze al / Eğim modu work in fresh `idle` and `stabilize`.
+  /// Left / Right / Center / Tilt mode work in fresh `idle` and `stabilize`.
   bool get canMoveCart {
     final mode = _freshMode;
     return !_emergencyNotCleared &&
         (mode == PendulumMode.idle || mode == PendulumMode.stabilize);
   }
 
-  /// An emergency stop is pending or acknowledged and Durdur has not released it yet.
+  /// An emergency stop is pending or acknowledged and Stop has not released it yet.
   bool get _emergencyNotCleared =>
       _pendingEmergencyStop != null ||
       _emergencyState == EmergencyStopState.pending ||
       _emergencyState == EmergencyStopState.acknowledged;
 
-  /// True while Dik tut is on (fresh `stabilize` or `swing_up`): pressing it again switches it off.
+  /// True while Hold upright is on (fresh `stabilize` or `swing_up`): pressing it again switches it off.
   bool get isHoldingUpright {
     final mode = _freshMode;
     return mode == PendulumMode.stabilize || mode == PendulumMode.swingUp;
@@ -130,6 +165,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       _observingLifecycle = true;
       WidgetsBinding.instance.addObserver(this);
     }
+    _startSensor();
     return selectLink(_linkKind);
   }
 
@@ -145,6 +181,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _releaseInputs();
     _wasStabilizing = false;
     _wasMovable = false;
+    _tiltAutoOnArmed = true;
     notifyListeners();
 
     await _detachLink();
@@ -168,58 +205,75 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void holdUpright() {
     final reason = blockedReason(ControlAction.holdUpright);
     if (reason != null) {
-      reportBlocked('Dik tut', reason);
+      reportBlocked('Hold upright', reason);
       return;
     }
     if (isHoldingUpright) {
       _releaseInputs();
-      _sendLabeledCommand(Command.idle(_idGenerator.next()), 'Dik tut kapat');
+      _sendLabeledCommand(
+        Command.idle(_idGenerator.next()),
+        'Hold upright off',
+      );
     } else {
-      _sendLabeledCommand(Command.holdUpright(_idGenerator.next()), 'Dik tut');
+      _sendLabeledCommand(
+        Command.holdUpright(_idGenerator.next()),
+        'Hold upright',
+      );
     }
   }
 
   String? _cartMoveBlockedReason() {
     if (canMoveCart) return null;
-    if (_emergencyNotCleared) return "Önce Durdur'a basın";
+    if (_emergencyNotCleared) return 'Press Stop first';
     switch (_freshMode) {
       case PendulumMode.swingUp:
-        return 'Swing-up sürüyor';
+        return 'Swing-up in progress';
       case PendulumMode.fault:
       case PendulumMode.emergencyStop:
-        return "Önce Durdur'a basın";
+        return 'Press Stop first';
       default:
-        return 'Önce sarkaç dik olmalı';
+        return 'Rod must be upright first';
     }
   }
 
-  /// Turkish reason why [action] cannot run now, or null when it can.
+  /// Reason why [action] cannot run now, or null when it can.
   String? blockedReason(ControlAction action) {
-    if (!isLinkConnected) return 'Bağlantı yok';
+    if (!isLinkConnected) return 'Not connected';
     if (_pendingEmergencyStop != null) {
-      return 'ACİL DUR gönderiliyor, bekleyin';
+      return 'Sending emergency stop, please wait';
     }
     switch (action) {
       case ControlAction.swingUp:
       case ControlAction.stop:
         return null;
       case ControlAction.holdUpright:
-        // Dik tut may send `idle`, which would release an emergency stop: never guess.
-        if (_emergencyNotCleared) return "Önce Durdur'a basın";
+        // Hold upright may send `idle`, which would release an emergency stop: never guess.
+        if (_emergencyNotCleared) return 'Press Stop first';
         final mode = _freshMode;
-        if (mode == null) return 'Telemetri yok';
+        if (mode == null) return 'No telemetry';
         if (mode == PendulumMode.emergencyStop || mode == PendulumMode.fault) {
-          return "Önce Durdur'a basın";
+          return 'Press Stop first';
         }
         return null;
       case ControlAction.holdMove:
-        if (_tiltEnabled) return 'Eğim modu açıkken kullanılamaz';
+        if (_tiltEnabled) return 'Tilt control is on';
         return _cartMoveBlockedReason();
       case ControlAction.centerTarget:
         return _cartMoveBlockedReason();
       case ControlAction.tilt:
         if (_tiltEnabled) return null;
+        if (_emergencyState == EmergencyStopState.failed) {
+          return 'Press Stop first';
+        }
+        if (_tiltSensorStatus != TiltSensorStatus.available) {
+          return 'Tilt sensor not available';
+        }
         return _cartMoveBlockedReason();
+      case ControlAction.setLevel:
+        if (_tiltSensorStatus != TiltSensorStatus.available) {
+          return 'Tilt sensor not available';
+        }
+        return null;
     }
   }
 
@@ -228,7 +282,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed) return;
     // A pending e-stop, or its line while still awaiting the ack, is never replaced by a blocked tap.
     final isEmergencyStopAwaitingAck =
-        _feedback?.label == 'ACİL DUR' &&
+        _feedback?.label == emergencyStopLabel &&
         _feedback?.status == CommandFeedbackStatus.sent;
     if (_pendingEmergencyStop != null || isEmergencyStopAwaitingAck) {
       return;
@@ -248,12 +302,18 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Sets target 0. With tilt control on, it switches tilt off first (and stays off).
   void centerTarget() {
     if (!canMoveCart) return;
+    final wasTilting = _tiltEnabled;
+    if (wasTilting) {
+      _userSwitchedTiltOff = true;
+      _setTiltEnabled(false);
+    }
     _holdController.setTarget(0);
     _sendLabeledCommand(
       Command.setTarget(_idGenerator.next(), 0),
-      'Merkeze al',
+      wasTilting ? 'Center, tilt off' : 'Center',
     );
   }
 
@@ -262,7 +322,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _releaseInputs();
     if (_pendingEmergencyStop != null) return;
     _emergencyState = EmergencyStopState.none;
-    _sendLabeledCommand(Command.idle(_idGenerator.next()), 'Durdur');
+    _sendLabeledCommand(Command.idle(_idGenerator.next()), 'Stop');
     notifyListeners();
   }
 
@@ -273,7 +333,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _pendingEmergencyStop = command;
     _setFeedback(
       CommandFeedback(
-        label: 'ACİL DUR',
+        label: emergencyStopLabel,
         status: CommandFeedbackStatus.sent,
         id: command.id,
       ),
@@ -306,17 +366,46 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  void toggleTilt() {
-    if (_tiltEnabled) {
+  void toggleTilt() => setTiltControl(!_tiltEnabled);
+
+  /// Switches tilt control on or off; a blocked switch-on is explained in the status line.
+  void setTiltControl(bool enabled) {
+    if (!enabled) {
+      if (!_tiltEnabled) return;
+      _userSwitchedTiltOff = true;
       _setTiltEnabled(false);
-    } else if (isLinkConnected && canMoveCart) {
-      _setTiltEnabled(true);
+      return;
     }
+    if (_tiltEnabled) return;
+    final reason = blockedReason(ControlAction.tilt);
+    if (reason != null) {
+      reportBlocked('Tilt control', reason);
+      return;
+    }
+    _userSwitchedTiltOff = false;
+    _setTiltEnabled(true);
+  }
+
+  /// Takes the current phone roll as level; with tilt on, the target ramps to the new zero.
+  void setLevel() {
+    final reason = blockedReason(ControlAction.setLevel);
+    if (reason != null) {
+      reportBlocked('Set level', reason);
+      return;
+    }
+    if (!_tiltController.setLevel()) return;
+    if (_tiltEnabled) _tiltRamping = true;
+    notifyListeners();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) _releaseInputs();
+    _appResumed = state == AppLifecycleState.resumed;
+    if (!_appResumed) {
+      _releaseInputs(tiltReleasedReason: 'app in background');
+    } else {
+      _autoEnableTilt();
+    }
   }
 
   void _handleTelemetry(Telemetry telemetry) {
@@ -324,8 +413,10 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _telemetryReceivedAt = _now();
     if (telemetry.mode != PendulumMode.stabilize &&
         telemetry.mode != PendulumMode.idle) {
-      _releaseInputs();
+      _releaseInputs(tiltReleasedReason: 'mode changed');
     }
+    if (telemetry.mode != PendulumMode.stabilize) _tiltAutoOnArmed = true;
+    _autoEnableTilt();
     notifyListeners();
   }
 
@@ -357,9 +448,25 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     if (state == LinkConnectionState.connected) {
       _attemptEmergencyStop();
     } else {
-      _releaseInputs();
+      _releaseInputs(tiltReleasedReason: 'connection lost');
+      _tiltAutoOnArmed = true;
     }
     notifyListeners();
+  }
+
+  /// True when the last accelerometer event is newer than [sensorStallAfter].
+  bool get _isSensorFresh {
+    final last = _lastAccelerometerAt;
+    return last != null && _now().difference(last) <= sensorStallAfter;
+  }
+
+  /// Turns tilt on once when the rod becomes balanced, unless the user switched it off.
+  void _autoEnableTilt() {
+    if (!_tiltAutoOnArmed || _tiltEnabled || _userSwitchedTiltOff) return;
+    if (!_appResumed || !_isSensorFresh) return;
+    if (!isStabilizing || blockedReason(ControlAction.tilt) != null) return;
+    _tiltAutoOnArmed = false;
+    _setTiltEnabled(true);
   }
 
   void _attemptEmergencyStop() {
@@ -373,7 +480,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       if (_feedback?.id == command.id) {
         _feedback = _feedback?.copyWith(
           status: CommandFeedbackStatus.rejected,
-          message: 'onay alınamadı',
+          message: 'no confirmation',
         );
       }
       notifyListeners();
@@ -386,11 +493,11 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   /// Sends a button command and records it for the status line.
   void _sendLabeledCommand(Command command, String label) {
     if (_pendingEmergencyStop != null) {
-      reportBlocked(label, 'ACİL DUR gönderiliyor, bekleyin');
+      reportBlocked(label, 'Sending emergency stop, please wait');
       return;
     }
     if (!isLinkConnected) {
-      reportBlocked(label, 'Bağlantı yok');
+      reportBlocked(label, 'Not connected');
       return;
     }
     _setFeedback(
@@ -421,12 +528,67 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _link?.send(command);
   }
 
-  void _releaseInputs() {
+  /// Stops hold and tilt; a non-null [tiltReleasedReason] re-arms auto-on and explains the release.
+  void _releaseInputs({String? tiltReleasedReason}) {
     final wasHolding = _holdController.isHolding;
     _holdController.stopHold();
     final wasTilting = _tiltEnabled;
     _setTiltEnabled(false);
+    if (wasTilting && tiltReleasedReason != null) {
+      _tiltAutoOnArmed = true;
+      reportBlocked('Tilt control', 'Tilt released: $tiltReleasedReason');
+    }
     if (wasHolding && !wasTilting && !_disposed) notifyListeners();
+  }
+
+  void _startSensor() {
+    if (_sensorStarted) return;
+    _sensorStarted = true;
+    if (!useAccelerometer) {
+      _tiltSensorStatus = TiltSensorStatus.unavailable;
+      return;
+    }
+    // No event within the timeout means there is no accelerometer (web, desktop, emulator).
+    _sensorDetectionTimer = Timer(sensorDetectionTimeout, () {
+      if (_tiltSensorStatus != TiltSensorStatus.checking) return;
+      _tiltSensorStatus = TiltSensorStatus.unavailable;
+      if (!_disposed) notifyListeners();
+    });
+    try {
+      _accelerometerSubscription = accelerometerStreamFactory().listen(
+        _handleAccelerometer,
+        onError: (Object _) => _markSensorUnavailable(),
+        onDone: _markSensorUnavailable,
+      );
+    } catch (_) {
+      _markSensorUnavailable();
+    }
+  }
+
+  void _markSensorUnavailable() {
+    _sensorDetectionTimer?.cancel();
+    _sensorDetectionTimer = null;
+    _tiltSensorStatus = TiltSensorStatus.unavailable;
+    _releaseTiltForStalledSensor();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Releases tilt (not a user switch-off) and re-arms auto-on for when the sensor is back.
+  void _releaseTiltForStalledSensor() {
+    if (!_tiltEnabled) return;
+    _setTiltEnabled(false);
+    _tiltAutoOnArmed = true;
+    reportBlocked('Tilt control', 'Tilt sensor stalled');
+  }
+
+  /// No accelerometer event for [sensorStallAfter]: release tilt and mark the sensor unavailable.
+  void _checkSensorStall(DateTime current) {
+    if (_tiltSensorStatus != TiltSensorStatus.available) return;
+    final last = _lastAccelerometerAt;
+    if (last == null || current.difference(last) <= sensorStallAfter) return;
+    _tiltSensorStatus = TiltSensorStatus.unavailable;
+    _releaseTiltForStalledSensor();
+    notifyListeners();
   }
 
   /// Runs at 20 Hz: sends `set_target` while a button is held or tilt mode is on.
@@ -441,6 +603,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
             _maxTickSeconds,
           );
 
+    _checkSensorStall(current);
     final stabilizing = isStabilizing;
     final movable = canMoveCart;
     if (stabilizing != _wasStabilizing || movable != _wasMovable) {
@@ -448,15 +611,36 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       _wasMovable = movable;
       notifyListeners();
     }
+    if (_tiltSampleDirty) {
+      _tiltSampleDirty = false;
+      notifyListeners();
+    }
     if (!isLinkConnected || !movable) {
-      if (_holdController.isHolding || _tiltEnabled) _releaseInputs();
+      if (_holdController.isHolding || _tiltEnabled) {
+        _releaseInputs(
+          tiltReleasedReason: !isLinkConnected
+              ? 'not connected'
+              : (_freshMode == null ? 'telemetry stale' : 'mode changed'),
+        );
+      }
       return;
     }
     if (_holdController.isHolding) {
       final target = _holdController.advance(elapsedSeconds);
       _sendUserCommand(Command.setTarget(_idGenerator.next(), target));
-    } else if (_tiltEnabled && _smoothedRollDegrees != null) {
-      final target = targetFromRollDegrees(_smoothedRollDegrees!);
+    } else if (_tiltEnabled) {
+      final desiredTarget = _tiltController.targetNormalized;
+      if (desiredTarget == null) return;
+      var target = desiredTarget;
+      if (_tiltRamping) {
+        // After switch-on or a new level the target glides, it never jumps.
+        target = moveTowardTarget(
+          _holdController.targetNormalized,
+          desiredTarget,
+          holdTargetSpeedNormalizedPerSecond * elapsedSeconds,
+        );
+        if (target == desiredTarget) _tiltRamping = false;
+      }
       _holdController.setTarget(target);
       _sendUserCommand(Command.setTarget(_idGenerator.next(), target));
     }
@@ -465,33 +649,47 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void _setTiltEnabled(bool enabled) {
     if (_tiltEnabled == enabled) return;
     _tiltEnabled = enabled;
-    _smoothedRollDegrees = null;
-    _accelerometerSubscription?.cancel();
-    _accelerometerSubscription = null;
-    if (enabled && useAccelerometer) {
+    _tiltRamping = enabled;
+    if (enabled) {
+      // Start from where the cart is, so switching tilt on does not make the cart jump.
       _holdController.stopHold();
-      try {
-        _accelerometerSubscription = accelerometerEventStream().listen(
-          _handleAccelerometer,
-          onError: (_) => _setTiltEnabled(false),
-        );
-      } catch (_) {
-        _tiltEnabled = false;
-      }
+      _holdController.setTarget(_telemetry?.cartPositionNormalized ?? 0);
     }
     if (!_disposed) notifyListeners();
   }
 
   void _handleAccelerometer(AccelerometerEvent event) {
-    final roll = rollDegreesFromAcceleration(
+    final current = _now();
+    final previous = _lastAccelerometerAt;
+    _lastAccelerometerAt = current;
+    final rollDegrees = rollDegreesFromAcceleration(
       accelerationX: event.x,
       accelerationY: event.y,
       accelerationZ: event.z,
     );
-    final previous = _smoothedRollDegrees;
-    _smoothedRollDegrees = previous == null
-        ? roll
-        : previous + _tiltSmoothing * (roll - previous);
+    if (previous != null && current.difference(previous) > sensorStallAfter) {
+      // After a gap the old filter value is stale: start over and glide, never jump.
+      _tiltController.resetFilter(rollDegrees);
+      if (_tiltEnabled) {
+        _tiltRamping = true;
+        _holdController.setTarget(_telemetry?.cartPositionNormalized ?? 0);
+      }
+    } else {
+      _tiltController.addSample(
+        rollDegrees,
+        previous == null
+            ? 0.0
+            : current.difference(previous).inMicroseconds / 1e6,
+      );
+    }
+    _tiltSampleDirty = true;
+    if (_tiltSensorStatus != TiltSensorStatus.available) {
+      _sensorDetectionTimer?.cancel();
+      _sensorDetectionTimer = null;
+      _tiltSensorStatus = TiltSensorStatus.available;
+      _autoEnableTilt();
+      notifyListeners();
+    }
   }
 
   /// Detaches the current link synchronously (fields are cleared before the first await).
@@ -523,6 +721,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _targetTimer?.cancel();
     _emergencyTimer?.cancel();
     _feedbackTimer?.cancel();
+    _sensorDetectionTimer?.cancel();
     _accelerometerSubscription?.cancel();
     _telemetrySubscription?.cancel();
     _ackSubscription?.cancel();

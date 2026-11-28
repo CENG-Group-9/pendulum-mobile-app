@@ -8,13 +8,39 @@ const WorldPoint _railEnd = WorldPoint(0.4, 0.47, 0);
 const WorldPoint _rodTip = WorldPoint(0, 0.85, 0.09);
 
 void main() {
-  test('the look-at point projects to the canvas centre', () {
+  test('the default view centres the fitted rig', () {
     const camera = TwinCamera(canvasSize: _canvas);
-    final projected = camera.project(TwinCamera.lookAtPoint);
-    expect(projected.offset.dx, closeTo(200, 1e-6));
-    expect(projected.offset.dy, closeTo(250, 1e-6));
-    expect(projected.depth, closeTo(TwinCamera.distanceMeters, 1e-6));
+    final points = [
+      for (final p in TwinCamera.fitPoints) camera.project(p).offset,
+    ];
+    final left = points.map((p) => p.dx).reduce((a, b) => a < b ? a : b);
+    final right = points.map((p) => p.dx).reduce((a, b) => a > b ? a : b);
+    final top = points.map((p) => p.dy).reduce((a, b) => a < b ? a : b);
+    final bottom = points.map((p) => p.dy).reduce((a, b) => a > b ? a : b);
+    expect((left + right) / 2, closeTo(200, 1e-6));
+    expect((top + bottom) / 2, closeTo(250, 1e-6));
   });
+
+  for (final size in const [Size(359, 280), Size(600, 300), Size(400, 500)]) {
+    test('the default camera fits the whole rig in $size', () {
+      final camera = TwinCamera(canvasSize: size);
+      final view = Offset.zero & size;
+      const rodTipUp = WorldPoint(0, 0.47 + 0.024 + 0.006 + 0.33, 0.09);
+      const rodTipDown = WorldPoint(0, 0.47 + 0.024 + 0.006 - 0.33, 0.09);
+      final keyPoints = [
+        const WorldPoint(-0.5, 0.47, 0),
+        const WorldPoint(0.5, 0.47, 0),
+        for (final x in [-0.385, -0.335, 0.335, 0.385])
+          for (final z in [-0.12, 0.12]) WorldPoint(x, 0, z),
+        rodTipUp,
+        rodTipDown,
+      ];
+      for (final point in keyPoints) {
+        final offset = camera.project(point).offset;
+        expect(view.contains(offset), isTrue, reason: '$offset not in $view');
+      }
+    });
+  }
 
   test('yaw moves the projected points and a full turn comes back', () {
     const front = TwinCamera(canvasSize: _canvas, yawDegrees: 0);

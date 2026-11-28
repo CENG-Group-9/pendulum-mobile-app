@@ -16,6 +16,7 @@ enum HoldDirection {
 const double holdTargetSpeedNormalizedPerSecond = 0.4;
 const double tiltDeadZoneDegrees = 4;
 const double tiltFullScaleDegrees = 25;
+const double tiltSmoothingTimeConstantSeconds = 0.15;
 
 double clampTarget(double targetNormalized) => targetNormalized
     .clamp(-targetLimitNormalized, targetLimitNormalized)
@@ -77,4 +78,60 @@ double targetFromRollDegrees(double rollDegrees) {
       (tiltFullScaleDegrees - tiltDeadZoneDegrees) *
       targetLimitNormalized;
   return clampTarget(scaled * rollDegrees.sign);
+}
+
+/// Moves [currentNormalized] toward [desiredNormalized] by at most [maxStepNormalized].
+double moveTowardTarget(
+  double currentNormalized,
+  double desiredNormalized,
+  double maxStepNormalized,
+) {
+  final difference = desiredNormalized - currentNormalized;
+  if (difference.abs() <= maxStepNormalized) return desiredNormalized;
+  return currentNormalized + maxStepNormalized * difference.sign;
+}
+
+/// Smooths the phone roll with a short low-pass and keeps the "set level" zero offset.
+class TiltController {
+  double? _smoothedRollDegrees;
+  double _zeroOffsetDegrees = 0;
+
+  bool get hasSample => _smoothedRollDegrees != null;
+  double get zeroOffsetDegrees => _zeroOffsetDegrees;
+
+  /// Smoothed roll relative to the zero offset, or null before the first sample.
+  double? get levelRollDegrees {
+    final smoothed = _smoothedRollDegrees;
+    return smoothed == null ? null : smoothed - _zeroOffsetDegrees;
+  }
+
+  /// Target for the current roll, or null before the first sample.
+  double? get targetNormalized {
+    final roll = levelRollDegrees;
+    return roll == null ? null : targetFromRollDegrees(roll);
+  }
+
+  /// Adds a raw roll sample; [deltaSeconds] is the time since the previous sample.
+  void addSample(double rollDegrees, double deltaSeconds) {
+    final previous = _smoothedRollDegrees;
+    if (previous == null) {
+      _smoothedRollDegrees = rollDegrees;
+      return;
+    }
+    final weight =
+        1 -
+        math.exp(-math.max(deltaSeconds, 0) / tiltSmoothingTimeConstantSeconds);
+    _smoothedRollDegrees = previous + weight * (rollDegrees - previous);
+  }
+
+  /// Drops the filter history and takes [rollDegrees] as the smoothed value.
+  void resetFilter(double rollDegrees) => _smoothedRollDegrees = rollDegrees;
+
+  /// Takes the current smoothed roll as level; false when there is no sample yet.
+  bool setLevel() {
+    final smoothed = _smoothedRollDegrees;
+    if (smoothed == null) return false;
+    _zeroOffsetDegrees = smoothed;
+    return true;
+  }
 }
