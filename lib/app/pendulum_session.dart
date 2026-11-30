@@ -58,6 +58,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   static const Duration staleTelemetryAfter = Duration(milliseconds: 500);
   static const Duration emergencyRetryInterval = Duration(milliseconds: 200);
   static const int emergencyMaxAttempts = 10;
+  static const Duration commandConfirmationTimeout = Duration(seconds: 1);
   static const Duration blockedMessageDuration = Duration(seconds: 4);
   static const Duration sensorDetectionTimeout = Duration(seconds: 1);
   static const Duration sensorStallAfter = Duration(milliseconds: 400);
@@ -79,6 +80,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _targetTimer;
   Timer? _emergencyTimer;
   Timer? _feedbackTimer;
+  Timer? _confirmationTimer;
   Timer? _sensorDetectionTimer;
 
   int _generation = 0;
@@ -104,6 +106,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
 
   Command? _pendingEmergencyStop;
   int _emergencyAttempts = 0;
+  int? _lastEmergencyStopId;
   EmergencyStopState _emergencyState = EmergencyStopState.none;
   CommandFeedback? _feedback;
 
@@ -117,8 +120,8 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   /// Smoothed phone roll relative to the "set level" zero, or null before the first sample.
   double? get tiltRollDegrees => _tiltController.levelRollDegrees;
 
-  /// Target the current phone roll maps to, or null before the first sample.
-  double? get tiltTargetNormalized => _tiltController.targetNormalized;
+  /// Target in meters the current phone roll maps to, or null before the first sample.
+  double? get tiltTargetMeters => _tiltController.targetMeters;
   HoldDirection get holdDirection => _holdController.direction;
   EmergencyStopState get emergencyStopState => _emergencyState;
   CommandFeedback? get feedback => _feedback;
@@ -134,25 +137,35 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     return _now().difference(receivedAt) <= staleTelemetryAfter;
   }
 
-  PendulumMode? get _freshMode {
+  /// True when a sample arrived within the last 500 ms (arrival time, not the device clock).
+  bool get _hasFreshTelemetry {
     final receivedAt = _telemetryReceivedAt;
-    if (_telemetry == null || receivedAt == null) return null;
-    if (_now().difference(receivedAt) > staleTelemetryAfter) return null;
-    return _telemetry?.mode;
+    if (_telemetry == null || receivedAt == null) return false;
+    return _now().difference(receivedAt) <= staleTelemetryAfter;
   }
 
-  /// Left / Right / Center / Tilt mode work in fresh `idle` and `stabilize`.
+  /// Mode of the fresh sample; null when there is none or the device does not report a mode.
+  PendulumMode? get _freshMode => _hasFreshTelemetry ? _telemetry?.mode : null;
+
+  /// Left / Right / Center / Tilt mode work in fresh `idle` and `stabilize`; with fresh
+  /// telemetry but an unknown mode they are not gated, the firmware decides.
   bool get canMoveCart {
-    final mode = _freshMode;
-    return !_emergencyNotCleared &&
-        (mode == PendulumMode.idle || mode == PendulumMode.stabilize);
+    if (_emergencyNotCleared || !_hasFreshTelemetry) return false;
+    // Any reported fault blocks movement, even when the mode is unknown.
+    if (_telemetry?.fault != null) return false;
+    final mode = _telemetry?.mode;
+    return mode == null ||
+        mode == PendulumMode.idle ||
+        mode == PendulumMode.stabilize;
   }
 
-  /// An emergency stop is pending or acknowledged and Stop has not released it yet.
+  /// An emergency stop is pending, acknowledged or gave up, and Stop has not released it yet.
   bool get _emergencyNotCleared =>
       _pendingEmergencyStop != null ||
-      _emergencyState == EmergencyStopState.pending ||
-      _emergencyState == EmergencyStopState.acknowledged;
+      _emergencyState != EmergencyStopState.none;
+
+  /// Fault the device reported in fresh telemetry, or null.
+  String? get _freshFault => _hasFreshTelemetry ? _telemetry?.fault : null;
 
   /// True while Hold upright is on (fresh `stabilize` or `swing_up`): pressing it again switches it off.
   bool get isHoldingUpright {
@@ -225,6 +238,8 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   String? _cartMoveBlockedReason() {
     if (canMoveCart) return null;
     if (_emergencyNotCleared) return 'Press Stop first';
+    final fault = _freshFault;
+    if (fault != null) return 'Fault: $fault — press Stop';
     switch (_freshMode) {
       case PendulumMode.swingUp:
         return 'Swing-up in progress';
@@ -249,8 +264,10 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       case ControlAction.holdUpright:
         // Hold upright may send `idle`, which would release an emergency stop: never guess.
         if (_emergencyNotCleared) return 'Press Stop first';
+        if (!_hasFreshTelemetry) return 'No telemetry';
+        final fault = _freshFault;
+        if (fault != null) return 'Fault: $fault — press Stop';
         final mode = _freshMode;
-        if (mode == null) return 'No telemetry';
         if (mode == PendulumMode.emergencyStop || mode == PendulumMode.fault) {
           return 'Press Stop first';
         }
@@ -331,6 +348,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _releaseInputs();
     final command = Command.emergencyStop(_idGenerator.next());
     _pendingEmergencyStop = command;
+    _lastEmergencyStopId = command.id;
     _setFeedback(
       CommandFeedback(
         label: emergencyStopLabel,
@@ -351,10 +369,11 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
 
   void startHold(HoldDirection direction) {
     if (_tiltEnabled || !isLinkConnected || !canMoveCart) return;
-    // Idle jog starts from where the cart is; stabilize continues from the reported target.
-    final startTarget = _telemetry?.mode == PendulumMode.idle
-        ? _telemetry?.cartPositionNormalized
-        : _telemetry?.targetCartPositionNormalized;
+    // Idle jog (and an unknown mode) starts from the measured cart position; stabilize continues from the reported target.
+    final telemetry = _telemetry;
+    final startTarget = telemetry?.mode == PendulumMode.stabilize
+        ? (telemetry?.targetCartPositionMeters ?? telemetry?.cartPositionMeters)
+        : telemetry?.cartPositionMeters;
     _holdController.startHold(direction, startTarget ?? 0);
     _lastTickAt = _now();
     notifyListeners();
@@ -411,8 +430,10 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void _handleTelemetry(Telemetry telemetry) {
     _telemetry = telemetry;
     _telemetryReceivedAt = _now();
-    if (telemetry.mode != PendulumMode.stabilize &&
-        telemetry.mode != PendulumMode.idle) {
+    final mode = telemetry.mode;
+    if (mode != null &&
+        mode != PendulumMode.stabilize &&
+        mode != PendulumMode.idle) {
       _releaseInputs(tiltReleasedReason: 'mode changed');
     }
     if (telemetry.mode != PendulumMode.stabilize) _tiltAutoOnArmed = true;
@@ -425,13 +446,28 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     final feedback = _feedback;
     if (feedback != null &&
         feedback.id == ack.id &&
-        feedback.status == CommandFeedbackStatus.sent) {
+        (feedback.status == CommandFeedbackStatus.sent ||
+            (feedback.status == CommandFeedbackStatus.unconfirmed &&
+                feedback.label != emergencyStopLabel))) {
       _feedback = feedback.copyWith(
         status: ack.accepted
             ? CommandFeedbackStatus.accepted
             : CommandFeedbackStatus.rejected,
         message: ack.reason,
       );
+    }
+    // A late ack after the e-stop gave up still confirms it.
+    if (_emergencyState == EmergencyStopState.failed &&
+        ack.id == _lastEmergencyStopId) {
+      _emergencyState = EmergencyStopState.acknowledged;
+      if (_feedback?.id == ack.id) {
+        _feedback = _feedback?.copyWith(
+          status: ack.accepted
+              ? CommandFeedbackStatus.accepted
+              : CommandFeedbackStatus.rejected,
+          message: ack.reason,
+        );
+      }
     }
     final pending = _pendingEmergencyStop;
     if (pending != null && ack.id == pending.id) {
@@ -479,8 +515,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       _emergencyState = EmergencyStopState.failed;
       if (_feedback?.id == command.id) {
         _feedback = _feedback?.copyWith(
-          status: CommandFeedbackStatus.rejected,
-          message: 'no confirmation',
+          status: CommandFeedbackStatus.unconfirmed,
         );
       }
       notifyListeners();
@@ -508,23 +543,38 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       ),
     );
     _link?.send(command);
+    // Firmware without acks never answers: after a second the line says so.
+    _confirmationTimer = Timer(commandConfirmationTimeout, () {
+      final current = _feedback;
+      if (current?.id == command.id &&
+          current?.status == CommandFeedbackStatus.sent) {
+        _feedback = current?.copyWith(
+          status: CommandFeedbackStatus.unconfirmed,
+        );
+        if (!_disposed) notifyListeners();
+      }
+    });
     notifyListeners();
   }
 
   void _setFeedback(CommandFeedback feedback) {
     _feedbackTimer?.cancel();
     _feedbackTimer = null;
+    _confirmationTimer?.cancel();
+    _confirmationTimer = null;
     _feedback = feedback;
   }
 
   void _clearFeedback() {
     _feedbackTimer?.cancel();
     _feedbackTimer = null;
+    _confirmationTimer?.cancel();
+    _confirmationTimer = null;
     _feedback = null;
   }
 
   void _sendUserCommand(Command command) {
-    if (_pendingEmergencyStop != null) return;
+    if (_pendingEmergencyStop != null || !command.hasSendableTarget) return;
     _link?.send(command);
   }
 
@@ -620,7 +670,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
         _releaseInputs(
           tiltReleasedReason: !isLinkConnected
               ? 'not connected'
-              : (_freshMode == null ? 'telemetry stale' : 'mode changed'),
+              : (!_hasFreshTelemetry ? 'telemetry stale' : 'mode changed'),
         );
       }
       return;
@@ -629,15 +679,15 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       final target = _holdController.advance(elapsedSeconds);
       _sendUserCommand(Command.setTarget(_idGenerator.next(), target));
     } else if (_tiltEnabled) {
-      final desiredTarget = _tiltController.targetNormalized;
+      final desiredTarget = _tiltController.targetMeters;
       if (desiredTarget == null) return;
       var target = desiredTarget;
       if (_tiltRamping) {
         // After switch-on or a new level the target glides, it never jumps.
         target = moveTowardTarget(
-          _holdController.targetNormalized,
+          _holdController.targetMeters,
           desiredTarget,
-          holdTargetSpeedNormalizedPerSecond * elapsedSeconds,
+          holdTargetSpeedMetersPerSecond * elapsedSeconds,
         );
         if (target == desiredTarget) _tiltRamping = false;
       }
@@ -653,12 +703,14 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     if (enabled) {
       // Start from where the cart is, so switching tilt on does not make the cart jump.
       _holdController.stopHold();
-      _holdController.setTarget(_telemetry?.cartPositionNormalized ?? 0);
+      _holdController.setTarget(_telemetry?.cartPositionMeters ?? 0);
     }
     if (!_disposed) notifyListeners();
   }
 
   void _handleAccelerometer(AccelerometerEvent event) {
+    // A broken sample must not poison the roll filter (and so the target).
+    if (!event.x.isFinite || !event.y.isFinite || !event.z.isFinite) return;
     final current = _now();
     final previous = _lastAccelerometerAt;
     _lastAccelerometerAt = current;
@@ -672,7 +724,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       _tiltController.resetFilter(rollDegrees);
       if (_tiltEnabled) {
         _tiltRamping = true;
-        _holdController.setTarget(_telemetry?.cartPositionNormalized ?? 0);
+        _holdController.setTarget(_telemetry?.cartPositionMeters ?? 0);
       }
     } else {
       _tiltController.addSample(
@@ -721,6 +773,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _targetTimer?.cancel();
     _emergencyTimer?.cancel();
     _feedbackTimer?.cancel();
+    _confirmationTimer?.cancel();
     _sensorDetectionTimer?.cancel();
     _accelerometerSubscription?.cancel();
     _telemetrySubscription?.cancel();

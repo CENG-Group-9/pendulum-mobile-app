@@ -17,7 +17,7 @@ String connectionLabel(LinkConnectionState state) {
 String modeLabel(PendulumMode? mode) {
   switch (mode) {
     case null:
-      return '-';
+      return '—';
     case PendulumMode.idle:
       return 'Idle';
     case PendulumMode.swingUp:
@@ -29,6 +29,16 @@ String modeLabel(PendulumMode? mode) {
     case PendulumMode.fault:
       return 'Fault';
   }
+}
+
+/// Numeric telemetry in SI units; the target only when the device reports one.
+String _valuesText(Telemetry telemetry) {
+  final target = telemetry.targetCartPositionMeters;
+  return 'Position ${telemetry.cartPositionMeters.toStringAsFixed(3)} m'
+      '   Speed ${telemetry.cartVelocityMetersPerSecond.toStringAsFixed(3)} m/s'
+      '${target == null ? '' : '   Target ${target.toStringAsFixed(3)} m'}\n'
+      'Angle ${telemetry.rodAngleRadians.toStringAsFixed(3)} rad'
+      '   Angular speed ${telemetry.rodAngularVelocityRadiansPerSecond.toStringAsFixed(2)} rad/s';
 }
 
 /// Connection, mode, controller, fault and numeric telemetry.
@@ -73,10 +83,10 @@ class StatusBar extends StatelessWidget {
                 ),
                 Text('Mode: ${modeLabel(current?.mode)}'),
                 Text(
-                  'Controller: ${current?.controller.wireName.toUpperCase() ?? '-'}',
+                  'Controller: ${current?.controller?.wireName.toUpperCase() ?? '—'}',
                 ),
                 Text(
-                  'Fault: ${fault ?? 'none'}',
+                  'Fault: ${fault ?? '—'}',
                   style: TextStyle(
                     color: fault == null ? null : Colors.red,
                     fontWeight: fault == null ? null : FontWeight.bold,
@@ -86,13 +96,7 @@ class StatusBar extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              current == null
-                  ? 'Waiting for data...'
-                  : 'Position ${current.cartPositionNormalized.toStringAsFixed(2)}'
-                        '   Target ${current.targetCartPositionNormalized.toStringAsFixed(2)}'
-                        '   Speed ${current.cartVelocityNormalizedPerSecond.toStringAsFixed(2)} /s\n'
-                        'Angle ${current.rodAngleDegrees.toStringAsFixed(1)}°'
-                        '   Angular speed ${current.rodAngularVelocityDegreesPerSecond.toStringAsFixed(0)} °/s',
+              current == null ? 'Waiting for data...' : _valuesText(current),
               style: const TextStyle(
                 fontFeatures: [FontFeature.tabularFigures()],
               ),

@@ -14,18 +14,20 @@ import 'twin_projection.dart';
 /// pieces so their sort depth is local.
 class TwinPainter extends CustomPainter {
   TwinPainter({
-    required this.cartPositionNormalized,
-    required this.rodAngleDegrees,
-    required this.targetCartPositionNormalized,
+    required this.cartPositionMeters,
+    required this.rodAngleRadians,
+    this.targetCartPositionMeters,
     required this.isDimmed,
     this.yawDegrees = TwinCamera.defaultYawDegrees,
     this.pitchDegrees = TwinCamera.defaultPitchDegrees,
     this.zoom = 1,
   });
 
-  final double cartPositionNormalized;
-  final double rodAngleDegrees;
-  final double targetCartPositionNormalized;
+  final double cartPositionMeters;
+  final double rodAngleRadians;
+
+  /// Null when the device does not report a target: no target marker is drawn.
+  final double? targetCartPositionMeters;
   final bool isDimmed;
   final double yawDegrees;
   final double pitchDegrees;
@@ -381,17 +383,23 @@ class TwinPainter extends CustomPainter {
     }
 
     // Target pointer under the rail.
-    final targetX = targetCartPositionNormalized * railHalfTravelMeters;
-    addBox(
-      WorldPoint(targetX, beamCentreY, _beamDepthMeters / 2 + 0.004),
-      0.012,
-      0.05,
-      0.008,
-      _targetColor,
-    );
+    final targetMeters = targetCartPositionMeters;
+    if (targetMeters != null) {
+      addBox(
+        WorldPoint(
+          _onRail(targetMeters),
+          beamCentreY,
+          _beamDepthMeters / 2 + 0.004,
+        ),
+        0.012,
+        0.05,
+        0.008,
+        _targetColor,
+      );
+    }
 
     // 3D-printed gantry plate on four V-wheels, belt clamp, angle encoder at the pivot.
-    final cartX = cartPositionNormalized * railHalfTravelMeters;
+    final cartX = _onRail(cartPositionMeters);
     final cartCentreY = _cartPlateCentreYMeters;
     final cartColor = _cartColor.withValues(alpha: opacity);
     final wheelColor = _wheelColor.withValues(alpha: opacity);
@@ -460,7 +468,7 @@ class TwinPainter extends CustomPainter {
     );
 
     // Uniform aluminium rod (no tip disc).
-    final angleRadians = rodAngleDegrees * math.pi / 180;
+    final angleRadians = rodAngleRadians;
     final pivot = WorldPoint(cartX, cartCentreY, pivotOffsetFromRailMeters);
     final rodAxis = WorldPoint(
       math.sin(angleRadians),
@@ -662,9 +670,16 @@ class TwinPainter extends CustomPainter {
     }
   }
 
+  /// Keeps a drawn position on the rail, whatever the device reports.
+  double _onRail(double positionMeters) => positionMeters
+      .clamp(-railHalfTravelMeters, railHalfTravelMeters)
+      .toDouble();
+
   /// Yellow stripe on the table at the target position.
   void _paintTargetStripe(Canvas canvas, TwinCamera camera) {
-    final targetX = targetCartPositionNormalized * railHalfTravelMeters;
+    final targetMeters = targetCartPositionMeters;
+    if (targetMeters == null) return;
+    final targetX = _onRail(targetMeters);
     canvas.drawPath(
       _floorPath(camera, [
         WorldPoint(targetX - 0.006, 0.001, -0.14),
@@ -745,10 +760,9 @@ class TwinPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(TwinPainter oldDelegate) =>
-      oldDelegate.cartPositionNormalized != cartPositionNormalized ||
-      oldDelegate.rodAngleDegrees != rodAngleDegrees ||
-      oldDelegate.targetCartPositionNormalized !=
-          targetCartPositionNormalized ||
+      oldDelegate.cartPositionMeters != cartPositionMeters ||
+      oldDelegate.rodAngleRadians != rodAngleRadians ||
+      oldDelegate.targetCartPositionMeters != targetCartPositionMeters ||
       oldDelegate.isDimmed != isDimmed ||
       oldDelegate.yawDegrees != yawDegrees ||
       oldDelegate.pitchDegrees != pitchDegrees ||

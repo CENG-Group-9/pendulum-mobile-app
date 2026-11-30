@@ -18,6 +18,9 @@ String? rejectionReasonText(String? reason) {
   }
 }
 
+const String emergencyStopUnconfirmedText =
+    'Emergency stop sent, device does not confirm — check the rig';
+
 /// One line under the twin: what was sent last and what the ESP32 answered.
 class CommandStatusLine extends StatelessWidget {
   const CommandStatusLine({super.key, required this.feedback});
@@ -38,6 +41,13 @@ class CommandStatusLine extends StatelessWidget {
       case CommandFeedbackStatus.sent:
         text = 'Sent: ${current!.label}';
         color = colors.onSurface;
+      case CommandFeedbackStatus.unconfirmed:
+        text = current!.label == emergencyStopLabel
+            ? emergencyStopUnconfirmedText
+            : 'Sent: ${current.label} (no confirmation)';
+        color = current.label == emergencyStopLabel
+            ? Colors.red.shade700
+            : colors.onSurfaceVariant;
       case CommandFeedbackStatus.accepted:
         text = '✓ Accepted';
         color = Colors.green.shade700;
@@ -64,7 +74,7 @@ class CommandStatusLine extends StatelessWidget {
           Flexible(
             child: Text(
               text,
-              maxLines: 1,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: color, fontWeight: FontWeight.w600),
             ),

@@ -1,6 +1,4 @@
-import 'dart:convert';
-
-import 'json_fields.dart';
+import 'dart:math' as math;
 
 enum PendulumMode {
   idle('idle'),
@@ -28,116 +26,54 @@ enum ControllerKind {
   const ControllerKind(this.wireName);
 
   final String wireName;
-
-  static ControllerKind? fromWireName(String? wireName) {
-    for (final kind in values) {
-      if (kind.wireName == wireName) return kind;
-    }
-    return null;
-  }
 }
 
-/// One `telemetry` frame from the ESP32 (or the built-in simulator).
+/// One sample in SI units: the four values every source has, plus extras only some fill.
 class Telemetry {
   const Telemetry({
-    required this.timeMilliseconds,
-    required this.cartPositionNormalized,
-    required this.cartVelocityNormalizedPerSecond,
-    required this.rodAngleDegrees,
-    required this.rodAngularVelocityDegreesPerSecond,
-    required this.targetCartPositionNormalized,
-    required this.mode,
-    required this.controller,
-    required this.fault,
+    required this.cartPositionMeters,
+    required this.cartVelocityMetersPerSecond,
+    required this.rodAngleRadians,
+    required this.rodAngularVelocityRadiansPerSecond,
+    this.timeMilliseconds,
+    this.targetCartPositionMeters,
+    this.mode,
+    this.controller,
+    this.fault,
   });
 
-  final int timeMilliseconds;
-  final double cartPositionNormalized;
-  final double cartVelocityNormalizedPerSecond;
-  final double rodAngleDegrees;
-  final double rodAngularVelocityDegreesPerSecond;
-  final double targetCartPositionNormalized;
-  final PendulumMode mode;
-  final ControllerKind controller;
+  /// Along the rail, +x is right.
+  final double cartPositionMeters;
+  final double cartVelocityMetersPerSecond;
+
+  /// 0 is upright, wrapped to (-pi, pi]; positive tips the rod toward +x.
+  final double rodAngleRadians;
+  final double rodAngularVelocityRadiansPerSecond;
+
+  /// Only the built-in simulator (or a future firmware) fills the fields below; null means unknown.
+  final int? timeMilliseconds;
+  final double? targetCartPositionMeters;
+  final PendulumMode? mode;
+  final ControllerKind? controller;
   final String? fault;
 
-  /// Returns null for any invalid frame; never throws.
-  static Telemetry? tryDecode(String text) {
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is! Map<String, Object?>) return null;
-      return fromJson(decoded);
-    } catch (_) {
-      return null;
-    }
-  }
+  /// Same sample with the mode and fault a tagged line reported.
+  Telemetry withModeAndFault({PendulumMode? mode, String? fault}) => Telemetry(
+    cartPositionMeters: cartPositionMeters,
+    cartVelocityMetersPerSecond: cartVelocityMetersPerSecond,
+    rodAngleRadians: rodAngleRadians,
+    rodAngularVelocityRadiansPerSecond: rodAngularVelocityRadiansPerSecond,
+    timeMilliseconds: timeMilliseconds,
+    targetCartPositionMeters: targetCartPositionMeters,
+    mode: mode,
+    controller: controller,
+    fault: fault,
+  );
+}
 
-  static Telemetry? fromJson(Map<String, Object?> json) {
-    if (json['type'] != 'telemetry') return null;
-    final timeMilliseconds = readInt(json, 'time_ms');
-    final cartPosition = readDouble(json, 'cart_position_normalized');
-    final cartVelocity = readDouble(
-      json,
-      'cart_velocity_normalized_per_second',
-    );
-    final rodAngle = readDouble(json, 'rod_angle_degrees');
-    final rodAngularVelocity = readDouble(
-      json,
-      'rod_angular_velocity_degrees_per_second',
-    );
-    final target = readDouble(json, 'target_cart_position_normalized');
-    final mode = PendulumMode.fromWireName(readString(json, 'mode'));
-    final controller = ControllerKind.fromWireName(
-      readString(json, 'controller'),
-    );
-    if (timeMilliseconds == null ||
-        cartPosition == null ||
-        cartVelocity == null ||
-        rodAngle == null ||
-        rodAngularVelocity == null ||
-        target == null ||
-        mode == null ||
-        controller == null) {
-      return null;
-    }
-    // A missing `fault` key means no fault; a present one must be null or a string.
-    final faultValue = json['fault'];
-    if (faultValue != null && faultValue is! String) return null;
-
-    // Out-of-range values are clamped / wrapped instead of dropped, so fault frames still arrive.
-    return Telemetry(
-      timeMilliseconds: timeMilliseconds,
-      cartPositionNormalized: cartPosition.clamp(-1.0, 1.0).toDouble(),
-      cartVelocityNormalizedPerSecond: cartVelocity,
-      rodAngleDegrees: _wrapDegrees(rodAngle),
-      rodAngularVelocityDegreesPerSecond: rodAngularVelocity,
-      targetCartPositionNormalized: target.clamp(-1.0, 1.0).toDouble(),
-      mode: mode,
-      controller: controller,
-      fault: faultValue as String?,
-    );
-  }
-
-  /// Wraps an angle to (-180, 180].
-  static double _wrapDegrees(double degrees) {
-    var wrapped = degrees % 360;
-    if (wrapped > 180) wrapped -= 360;
-    return wrapped;
-  }
-
-  Map<String, Object?> toJson() => {
-    'type': 'telemetry',
-    'time_ms': timeMilliseconds,
-    'cart_position_normalized': cartPositionNormalized,
-    'cart_velocity_normalized_per_second': cartVelocityNormalizedPerSecond,
-    'rod_angle_degrees': rodAngleDegrees,
-    'rod_angular_velocity_degrees_per_second':
-        rodAngularVelocityDegreesPerSecond,
-    'target_cart_position_normalized': targetCartPositionNormalized,
-    'mode': mode.wireName,
-    'controller': controller.wireName,
-    'fault': fault,
-  };
-
-  String encode() => jsonEncode(toJson());
+/// Wraps an angle to (-pi, pi].
+double wrapRadians(double radians) {
+  var wrapped = radians % (2 * math.pi);
+  if (wrapped > math.pi) wrapped -= 2 * math.pi;
+  return wrapped;
 }

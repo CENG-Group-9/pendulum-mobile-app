@@ -21,18 +21,16 @@ class TiltCard extends StatelessWidget {
     final isAvailable = status == TiltSensorStatus.available;
     final isOn = session.tiltEnabled;
     final rollDegrees = session.tiltRollDegrees;
-    final targetNormalized = session.tiltTargetNormalized;
+    final targetMeters = session.tiltTargetMeters;
 
     final String detailText;
     if (status == TiltSensorStatus.unavailable) {
       detailText = tiltUnavailableText;
-    } else if (!isAvailable ||
-        rollDegrees == null ||
-        targetNormalized == null) {
+    } else if (!isAvailable || rollDegrees == null || targetMeters == null) {
       detailText = 'Checking tilt sensor...';
     } else {
       detailText =
-          'Roll ${_signed(rollDegrees, 1)}°  →  Target ${_signed(targetNormalized, 2)}';
+          'Roll ${_signed(rollDegrees, 1)}°  →  Target ${_signed(targetMeters, 3)} m';
     }
 
     return Container(
@@ -87,7 +85,7 @@ class TiltCard extends StatelessWidget {
                   key: const ValueKey('tilt-bar'),
                   painter: TiltBarPainter(
                     rollDegrees: rollDegrees,
-                    targetNormalized: targetNormalized,
+                    targetMeters: targetMeters,
                     isActive: isOn,
                     trackColor: colors.outlineVariant,
                     deadZoneColor: colors.outline.withValues(alpha: 0.35),
@@ -121,7 +119,7 @@ String _signed(double value, int digits) =>
 class TiltBarPainter extends CustomPainter {
   TiltBarPainter({
     required this.rollDegrees,
-    required this.targetNormalized,
+    required this.targetMeters,
     required this.isActive,
     required this.trackColor,
     required this.deadZoneColor,
@@ -130,7 +128,7 @@ class TiltBarPainter extends CustomPainter {
   });
 
   final double? rollDegrees;
-  final double? targetNormalized;
+  final double? targetMeters;
   final bool isActive;
   final Color trackColor;
   final Color deadZoneColor;
@@ -192,9 +190,9 @@ class TiltBarPainter extends CustomPainter {
           ..color = isActive ? rollColor : rollColor.withValues(alpha: 0.5),
       );
     }
-    final target = targetNormalized;
+    final target = targetMeters;
     if (target != null) {
-      final fraction = (target / targetLimitNormalized).clamp(-1.0, 1.0);
+      final fraction = (target / targetLimitMeters).clamp(-1.0, 1.0);
       canvas.drawCircle(
         Offset(xFromFraction(fraction), targetRowY),
         markerRadius,
@@ -207,7 +205,7 @@ class TiltBarPainter extends CustomPainter {
   @override
   bool shouldRepaint(TiltBarPainter oldDelegate) =>
       oldDelegate.rollDegrees != rollDegrees ||
-      oldDelegate.targetNormalized != targetNormalized ||
+      oldDelegate.targetMeters != targetMeters ||
       oldDelegate.isActive != isActive ||
       oldDelegate.trackColor != trackColor ||
       oldDelegate.deadZoneColor != deadZoneColor ||

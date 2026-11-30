@@ -9,15 +9,15 @@ import 'twin_projection.dart';
 class TwinView extends StatefulWidget {
   const TwinView({
     super.key,
-    required this.cartPositionNormalized,
-    required this.rodAngleDegrees,
-    required this.targetCartPositionNormalized,
+    required this.cartPositionMeters,
+    required this.rodAngleRadians,
+    this.targetCartPositionMeters,
     required this.isDimmed,
   });
 
-  final double cartPositionNormalized;
-  final double rodAngleDegrees;
-  final double targetCartPositionNormalized;
+  final double cartPositionMeters;
+  final double rodAngleRadians;
+  final double? targetCartPositionMeters;
   final bool isDimmed;
 
   @override
@@ -126,10 +126,9 @@ class _TwinViewState extends State<TwinView> {
             CustomPaint(
               size: Size.infinite,
               painter: TwinPainter(
-                cartPositionNormalized: widget.cartPositionNormalized,
-                rodAngleDegrees: widget.rodAngleDegrees,
-                targetCartPositionNormalized:
-                    widget.targetCartPositionNormalized,
+                cartPositionMeters: widget.cartPositionMeters,
+                rodAngleRadians: widget.rodAngleRadians,
+                targetCartPositionMeters: widget.targetCartPositionMeters,
                 isDimmed: widget.isDimmed,
                 yawDegrees: _camera.yawDegrees,
                 pitchDegrees: _camera.pitchDegrees,

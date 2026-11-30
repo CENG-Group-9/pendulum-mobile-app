@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pendulum_mobile_app/control/target_logic.dart';
+import 'package:pendulum_mobile_app/protocol/physical_constants.dart';
 
 void main() {
   group('HoldTargetController', () {
@@ -10,18 +11,18 @@ void main() {
         controller.advance(0.05);
       }
       expect(
-        controller.targetNormalized,
-        closeTo(holdTargetSpeedNormalizedPerSecond, 1e-9),
+        controller.targetMeters,
+        closeTo(holdTargetSpeedMetersPerSecond, 1e-9),
       );
     });
 
     test('moves left from the given start target', () {
       final controller = HoldTargetController();
-      controller.startHold(HoldDirection.left, 0.2);
+      controller.startHold(HoldDirection.left, 0.1);
       controller.advance(0.5);
       expect(
-        controller.targetNormalized,
-        closeTo(0.2 - 0.5 * holdTargetSpeedNormalizedPerSecond, 1e-9),
+        controller.targetMeters,
+        closeTo(0.1 - 0.5 * holdTargetSpeedMetersPerSecond, 1e-9),
       );
     });
 
@@ -30,46 +31,55 @@ void main() {
       controller.startHold(HoldDirection.right, 0);
       controller.advance(0.5);
       controller.stopHold();
-      final held = controller.targetNormalized;
+      final held = controller.targetMeters;
       controller.advance(1);
-      expect(controller.targetNormalized, held);
+      expect(controller.targetMeters, held);
       expect(controller.isHolding, isFalse);
     });
 
-    test('clamps to +-0.9', () {
+    test('clamps to the target limit', () {
       final controller = HoldTargetController();
       controller.startHold(HoldDirection.right, 0);
       for (var index = 0; index < 100; index++) {
         controller.advance(0.1);
       }
-      expect(controller.targetNormalized, 0.9);
+      expect(controller.targetMeters, targetLimitMeters);
       controller.startHold(HoldDirection.left, 0);
       for (var index = 0; index < 100; index++) {
         controller.advance(0.1);
       }
-      expect(controller.targetNormalized, -0.9);
+      expect(controller.targetMeters, -targetLimitMeters);
       controller.setTarget(5);
-      expect(controller.targetNormalized, 0.9);
+      expect(controller.targetMeters, targetLimitMeters);
     });
   });
 
   group('tilt', () {
     test('dead zone gives zero target', () {
-      expect(targetFromRollDegrees(0), 0);
-      expect(targetFromRollDegrees(tiltDeadZoneDegrees), 0);
-      expect(targetFromRollDegrees(-tiltDeadZoneDegrees + 0.5), 0);
+      expect(targetMetersFromRollDegrees(0), 0);
+      expect(targetMetersFromRollDegrees(tiltDeadZoneDegrees), 0);
+      expect(targetMetersFromRollDegrees(-tiltDeadZoneDegrees + 0.5), 0);
     });
 
     test('is linear after the dead zone and symmetric', () {
       final halfWay = (tiltDeadZoneDegrees + tiltFullScaleDegrees) / 2;
-      expect(targetFromRollDegrees(halfWay), closeTo(0.45, 1e-9));
-      expect(targetFromRollDegrees(-halfWay), closeTo(-0.45, 1e-9));
+      expect(
+        targetMetersFromRollDegrees(halfWay),
+        closeTo(targetLimitMeters / 2, 1e-9),
+      );
+      expect(
+        targetMetersFromRollDegrees(-halfWay),
+        closeTo(-targetLimitMeters / 2, 1e-9),
+      );
     });
 
-    test('clamps at +-0.9 for large tilt', () {
-      expect(targetFromRollDegrees(tiltFullScaleDegrees), closeTo(0.9, 1e-9));
-      expect(targetFromRollDegrees(80), 0.9);
-      expect(targetFromRollDegrees(-80), -0.9);
+    test('clamps at the target limit for large tilt', () {
+      expect(
+        targetMetersFromRollDegrees(tiltFullScaleDegrees),
+        closeTo(targetLimitMeters, 1e-9),
+      );
+      expect(targetMetersFromRollDegrees(80), targetLimitMeters);
+      expect(targetMetersFromRollDegrees(-80), -targetLimitMeters);
     });
 
     test(
@@ -114,14 +124,14 @@ void main() {
       final controller = TiltController();
       expect(controller.hasSample, isFalse);
       expect(controller.levelRollDegrees, isNull);
-      expect(controller.targetNormalized, isNull);
+      expect(controller.targetMeters, isNull);
       expect(controller.setLevel(), isFalse);
     });
 
     test('the first sample is taken as is', () {
       final controller = TiltController()..addSample(12, 0);
       expect(controller.levelRollDegrees, 12);
-      expect(controller.targetNormalized, targetFromRollDegrees(12));
+      expect(controller.targetMeters, targetMetersFromRollDegrees(12));
     });
 
     test('low-pass reaches 63 percent of a step after one time constant', () {
@@ -163,11 +173,11 @@ void main() {
       expect(controller.setLevel(), isTrue);
       expect(controller.zeroOffsetDegrees, 15);
       expect(controller.levelRollDegrees, 0);
-      expect(controller.targetNormalized, 0);
+      expect(controller.targetMeters, 0);
       // 15 degrees to the right of the new level.
       controller.addSample(30, 10);
       expect(controller.levelRollDegrees, closeTo(15, 0.01));
-      expect(controller.targetNormalized, targetFromRollDegrees(15));
+      expect(controller.targetMeters, targetMetersFromRollDegrees(15));
     });
 
     test('a level phone held at a comfortable angle gives target zero', () {
@@ -176,7 +186,7 @@ void main() {
       for (var index = 0; index < 20; index++) {
         controller.addSample(-20 + 2, 0.05);
       }
-      expect(controller.targetNormalized, 0);
+      expect(controller.targetMeters, 0);
     });
   });
 }

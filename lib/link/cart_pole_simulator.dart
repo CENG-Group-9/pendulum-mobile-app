@@ -13,20 +13,19 @@ import 'simulation_constants.dart';
 /// Pure Dart: advance it with [step], no timers inside.
 class CartPoleSimulator {
   CartPoleSimulator({
-    double initialCartPositionNormalized = 0,
-    double initialRodAngleDegrees = 178,
+    double initialCartPositionMeters = 0,
+    double initialRodAngleRadians = 178 * math.pi / 180,
     PendulumMode initialMode = PendulumMode.idle,
-  }) : _cartPositionMeters =
-           initialCartPositionNormalized * railHalfTravelMeters,
-       _rodAngleRadians = initialRodAngleDegrees * math.pi / 180,
+  }) : _cartPositionMeters = initialCartPositionMeters,
+       _rodAngleRadians = initialRodAngleRadians,
        _mode = initialMode {
     _measuredAngleRadians = _quantise(_rodAngleRadians);
     _previousMeasuredAngleRadians = _measuredAngleRadians;
     _measuredCartPositionMeters = _quantiseCartPosition(_cartPositionMeters);
     _previousMeasuredCartPositionMeters = _measuredCartPositionMeters;
     if (initialMode == PendulumMode.stabilize) {
-      _targetNormalized = initialCartPositionNormalized;
-      _rampedTargetNormalized = initialCartPositionNormalized;
+      _targetMeters = initialCartPositionMeters;
+      _rampedTargetMeters = initialCartPositionMeters;
       _observerState[0] = _measuredCartPositionMeters;
       _observerState[2] = _wrap(_measuredAngleRadians);
     }
@@ -64,8 +63,8 @@ class CartPoleSimulator {
   final List<double> _observerState = [0, 0, 0, 0, 0];
   double _appliedVoltageVolts = 0;
   double _slewedVoltageVolts = 0;
-  double _targetNormalized = 0;
-  double _rampedTargetNormalized = 0;
+  double _targetMeters = 0;
+  double _rampedTargetMeters = 0;
   int _stepCount = 0;
   double _pendingSeconds = 0;
   double _kickDirection = 1;
@@ -91,13 +90,12 @@ class CartPoleSimulator {
 
   Telemetry get telemetry => Telemetry(
     timeMilliseconds: (elapsedSeconds * 1000).round(),
-    cartPositionNormalized: _measuredCartPositionMeters / railHalfTravelMeters,
-    cartVelocityNormalizedPerSecond:
-        _reportedCartVelocityMetersPerSecond / railHalfTravelMeters,
-    rodAngleDegrees: _wrap(_measuredAngleRadians) * 180 / math.pi,
-    rodAngularVelocityDegreesPerSecond:
-        _reportedAngularVelocityRadiansPerSecond * 180 / math.pi,
-    targetCartPositionNormalized: _reportedTargetNormalized,
+    cartPositionMeters: _measuredCartPositionMeters,
+    cartVelocityMetersPerSecond: _reportedCartVelocityMetersPerSecond,
+    rodAngleRadians: _wrap(_measuredAngleRadians),
+    rodAngularVelocityRadiansPerSecond:
+        _reportedAngularVelocityRadiansPerSecond,
+    targetCartPositionMeters: _reportedTargetMeters,
     mode: _mode,
     controller: ControllerKind.lqr,
     fault: _fault,
@@ -105,11 +103,11 @@ class CartPoleSimulator {
 
   /// Target the firmware reports: the catch target 0 during swing-up, the jog target while
   /// jogging in idle, otherwise the cart position (nothing is being steered to a target).
-  double get _reportedTargetNormalized => switch (_mode) {
-    PendulumMode.stabilize => _targetNormalized,
+  double get _reportedTargetMeters => switch (_mode) {
+    PendulumMode.stabilize => _targetMeters,
     PendulumMode.swingUp => 0,
-    PendulumMode.idle when _jogActive => _targetNormalized,
-    _ => _measuredCartPositionMeters / railHalfTravelMeters,
+    PendulumMode.idle when _jogActive => _targetMeters,
+    _ => _measuredCartPositionMeters,
   };
 
   /// Velocities reported and controlled on come from the same estimator while stabilizing.
@@ -155,7 +153,7 @@ class CartPoleSimulator {
           return _reject(command, 'not_idle');
         }
         if (_mode == PendulumMode.stabilize) {
-          _targetNormalized = 0;
+          _targetMeters = 0;
         } else if (_wrappedAngleDegreesAbsolute <= holdUprightMaxAngleDegrees) {
           _enterStabilize(0);
         } else {
@@ -166,9 +164,9 @@ class CartPoleSimulator {
         if (_mode != PendulumMode.stabilize && _mode != PendulumMode.idle) {
           return _reject(command, 'not_stabilizing');
         }
-        final requested = command.targetCartPositionNormalized ?? 0;
-        _targetNormalized = requested
-            .clamp(-targetLimitNormalized, targetLimitNormalized)
+        final requested = command.targetCartPositionMeters ?? 0;
+        _targetMeters = requested
+            .clamp(-targetLimitMeters, targetLimitMeters)
             .toDouble();
         if (_mode == PendulumMode.idle) _jogActive = true;
         return _accept(command);
@@ -206,12 +204,11 @@ class CartPoleSimulator {
   Ack _reject(Command command, String reason) =>
       Ack(id: command.id, accepted: false, reason: reason);
 
-  void _enterStabilize(double targetNormalized) {
+  void _enterStabilize(double targetMeters) {
     _mode = PendulumMode.stabilize;
     _fault = null;
-    _targetNormalized = targetNormalized;
-    _rampedTargetNormalized =
-        _measuredCartPositionMeters / railHalfTravelMeters;
+    _targetMeters = targetMeters;
+    _rampedTargetMeters = _measuredCartPositionMeters;
     _observerState[0] = _measuredCartPositionMeters;
     _observerState[1] = _estimatedCartVelocityMetersPerSecond;
     _observerState[2] = _wrap(_measuredAngleRadians);
@@ -378,9 +375,7 @@ class CartPoleSimulator {
     switch (_mode) {
       case PendulumMode.idle:
         return _jogActive
-            ? _voltageForForce(
-                _positionControlForce(_targetNormalized * railHalfTravelMeters),
-              )
+            ? _voltageForForce(_positionControlForce(_targetMeters))
             : 0;
       case PendulumMode.fault:
       case PendulumMode.emergencyStop:
@@ -403,16 +398,13 @@ class CartPoleSimulator {
   /// LQR on the measured state (output: motor voltage), with the target position ramped at a
   /// fixed speed.
   double _stabilizerVoltage() {
-    final maxRamp = targetRampNormalizedPerSecond * integrationStepSeconds;
-    final remainingNormalized = _targetNormalized - _rampedTargetNormalized;
-    _rampedTargetNormalized += remainingNormalized
-        .clamp(-maxRamp, maxRamp)
-        .toDouble();
+    final maxRamp = targetRampMetersPerSecond * integrationStepSeconds;
+    final remainingMeters = _targetMeters - _rampedTargetMeters;
+    _rampedTargetMeters += remainingMeters.clamp(-maxRamp, maxRamp).toDouble();
 
     final gains = lqrGains;
     final positionErrorMeters =
-        _measuredCartPositionMeters -
-        _rampedTargetNormalized * railHalfTravelMeters;
+        _measuredCartPositionMeters - _rampedTargetMeters;
     final feedback =
         -(gains[0] * positionErrorMeters +
             gains[1] * _observerState[1] +

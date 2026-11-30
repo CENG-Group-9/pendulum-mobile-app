@@ -13,46 +13,46 @@ enum HoldDirection {
   final int sign;
 }
 
-const double holdTargetSpeedNormalizedPerSecond = 0.4;
+/// Hold-button target speed: 0.4 of the rail half travel per second (0.168 m/s).
+const double holdTargetSpeedMetersPerSecond = 0.4 * railHalfTravelMeters;
 const double tiltDeadZoneDegrees = 4;
 const double tiltFullScaleDegrees = 25;
 const double tiltSmoothingTimeConstantSeconds = 0.15;
 
-double clampTarget(double targetNormalized) => targetNormalized
-    .clamp(-targetLimitNormalized, targetLimitNormalized)
-    .toDouble();
+double clampTarget(double targetMeters) =>
+    targetMeters.clamp(-targetLimitMeters, targetLimitMeters).toDouble();
 
 /// Moves the target at a fixed speed while a left/right button is held.
 class HoldTargetController {
-  HoldTargetController({double initialTargetNormalized = 0})
-    : _targetNormalized = clampTarget(initialTargetNormalized);
+  HoldTargetController({double initialTargetMeters = 0})
+    : _targetMeters = clampTarget(initialTargetMeters);
 
-  double _targetNormalized;
+  double _targetMeters;
   HoldDirection _direction = HoldDirection.none;
 
-  double get targetNormalized => _targetNormalized;
+  double get targetMeters => _targetMeters;
   HoldDirection get direction => _direction;
   bool get isHolding => _direction != HoldDirection.none;
 
-  /// Starts holding from [startTargetNormalized] (usually the target reported by the ESP32).
-  void startHold(HoldDirection direction, double startTargetNormalized) {
+  /// Starts holding from [startTargetMeters] (usually the target reported by the ESP32).
+  void startHold(HoldDirection direction, double startTargetMeters) {
     _direction = direction;
-    _targetNormalized = clampTarget(startTargetNormalized);
+    _targetMeters = clampTarget(startTargetMeters);
   }
 
   void stopHold() => _direction = HoldDirection.none;
 
-  void setTarget(double targetNormalized) {
-    _targetNormalized = clampTarget(targetNormalized);
+  void setTarget(double targetMeters) {
+    _targetMeters = clampTarget(targetMeters);
   }
 
   /// Advances the target by one tick; returns the new target.
   double advance(double deltaSeconds) {
-    _targetNormalized = clampTarget(
-      _targetNormalized +
-          _direction.sign * holdTargetSpeedNormalizedPerSecond * deltaSeconds,
+    _targetMeters = clampTarget(
+      _targetMeters +
+          _direction.sign * holdTargetSpeedMetersPerSecond * deltaSeconds,
     );
-    return _targetNormalized;
+    return _targetMeters;
   }
 }
 
@@ -69,26 +69,26 @@ double rollDegreesFromAcceleration({
   return math.atan2(-accelerationX, horizontalMagnitude) * 180 / math.pi;
 }
 
-/// Maps roll to a target: dead zone around level, linear up to full scale, clamped to +-0.9.
-double targetFromRollDegrees(double rollDegrees) {
+/// Maps roll to a target: dead zone around level, linear up to full scale, clamped to +-[targetLimitMeters].
+double targetMetersFromRollDegrees(double rollDegrees) {
   final magnitude = rollDegrees.abs();
   if (magnitude <= tiltDeadZoneDegrees) return 0;
   final scaled =
       (magnitude - tiltDeadZoneDegrees) /
       (tiltFullScaleDegrees - tiltDeadZoneDegrees) *
-      targetLimitNormalized;
+      targetLimitMeters;
   return clampTarget(scaled * rollDegrees.sign);
 }
 
-/// Moves [currentNormalized] toward [desiredNormalized] by at most [maxStepNormalized].
+/// Moves [currentMeters] toward [desiredMeters] by at most [maxStepMeters].
 double moveTowardTarget(
-  double currentNormalized,
-  double desiredNormalized,
-  double maxStepNormalized,
+  double currentMeters,
+  double desiredMeters,
+  double maxStepMeters,
 ) {
-  final difference = desiredNormalized - currentNormalized;
-  if (difference.abs() <= maxStepNormalized) return desiredNormalized;
-  return currentNormalized + maxStepNormalized * difference.sign;
+  final difference = desiredMeters - currentMeters;
+  if (difference.abs() <= maxStepMeters) return desiredMeters;
+  return currentMeters + maxStepMeters * difference.sign;
 }
 
 /// Smooths the phone roll with a short low-pass and keeps the "set level" zero offset.
@@ -106,9 +106,9 @@ class TiltController {
   }
 
   /// Target for the current roll, or null before the first sample.
-  double? get targetNormalized {
+  double? get targetMeters {
     final roll = levelRollDegrees;
-    return roll == null ? null : targetFromRollDegrees(roll);
+    return roll == null ? null : targetMetersFromRollDegrees(roll);
   }
 
   /// Adds a raw roll sample; [deltaSeconds] is the time since the previous sample.

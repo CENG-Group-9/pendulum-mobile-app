@@ -64,14 +64,13 @@ class ScriptedLink implements PendulumLink {
     _telemetry.add(
       Telemetry(
         timeMilliseconds: 0,
-        cartPositionNormalized: 0,
-        cartVelocityNormalizedPerSecond: 0,
-        rodAngleDegrees: mode == PendulumMode.stabilize ? 0 : 180,
-        rodAngularVelocityDegreesPerSecond: 0,
-        targetCartPositionNormalized: 0,
+        cartPositionMeters: 0,
+        cartVelocityMetersPerSecond: 0,
+        rodAngleRadians: mode == PendulumMode.stabilize ? 0 : math.pi,
+        rodAngularVelocityRadiansPerSecond: 0,
+        targetCartPositionMeters: 0,
         mode: mode,
         controller: ControllerKind.lqr,
-        fault: null,
       ),
     );
   }
@@ -390,7 +389,7 @@ void main() {
       expect(tiltSwitch(tester).onChanged, isNotNull);
       expect(find.byKey(const ValueKey('tilt-bar')), findsOneWidget);
       expect(detail(tester).data, startsWith('Roll +14.5°'));
-      expect(detail(tester).data, contains('Target +0.4'));
+      expect(detail(tester).data, contains('Target +0.189 m'));
 
       await _closeHome(tester, session);
     });
@@ -543,7 +542,7 @@ void main() {
       await tester.pump();
       expect(session.tiltEnabled, isFalse);
       expect(find.text('Sent: Center, tilt off'), findsOneWidget);
-      expect(link.setTargets.single.targetCartPositionNormalized, 0);
+      expect(link.setTargets.single.targetCartPositionMeters, 0);
       expect(tiltSwitch(tester).value, isFalse);
       expect(_buttonWidget(tester, 'Left').blockedReason, isNull);
 

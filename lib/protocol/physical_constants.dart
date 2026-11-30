@@ -2,7 +2,9 @@
 const double rodLengthMeters = 0.33;
 const double railHalfTravelMeters = 0.42;
 const double railTotalLengthMeters = 1.0;
-const double targetLimitNormalized = 0.9;
+
+/// Largest target the phone sends: 90 % of the rail half travel (0.378 m).
+const double targetLimitMeters = 0.9 * railHalfTravelMeters;
 const double gravityMetersPerSecondSquared = 9.81;
 
 /// Rig geometry (mechanical drawings), used by the simulator and the 3D twin.

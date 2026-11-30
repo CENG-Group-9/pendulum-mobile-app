@@ -25,9 +25,9 @@ Future<void> _open(WidgetTester tester) => tester.pumpWidget(
         width: 400,
         height: 500,
         child: TwinView(
-          cartPositionNormalized: 0.3,
-          rodAngleDegrees: 20,
-          targetCartPositionNormalized: -0.2,
+          cartPositionMeters: 0.126,
+          rodAngleRadians: 0.35,
+          targetCartPositionMeters: -0.084,
           isDimmed: false,
         ),
       ),

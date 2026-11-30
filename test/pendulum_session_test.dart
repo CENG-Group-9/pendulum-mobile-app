@@ -58,18 +58,23 @@ class FakeLink implements PendulumLink {
     _stateController.add(state);
   }
 
-  void emitTelemetry(PendulumMode mode, {double cartPositionNormalized = 0}) {
+  /// A null [mode] is a sample from firmware that only sends the four SI values.
+  void emitTelemetry(
+    PendulumMode? mode, {
+    double cartPositionMeters = 0,
+    String? fault,
+  }) {
     _telemetryController.add(
       Telemetry(
         timeMilliseconds: 0,
-        cartPositionNormalized: cartPositionNormalized,
-        cartVelocityNormalizedPerSecond: 0,
-        rodAngleDegrees: 0,
-        rodAngularVelocityDegreesPerSecond: 0,
-        targetCartPositionNormalized: 0,
+        cartPositionMeters: cartPositionMeters,
+        cartVelocityMetersPerSecond: 0,
+        rodAngleRadians: 0,
+        rodAngularVelocityRadiansPerSecond: 0,
+        targetCartPositionMeters: 0,
         mode: mode,
         controller: ControllerKind.lqr,
-        fault: null,
+        fault: fault,
       ),
     );
   }
@@ -120,13 +125,14 @@ class Harness {
 
   FakeLink get link => links.last;
 
-  /// Starts the session and brings the link up in the given mode.
+  /// Starts the session and brings the link up in the given mode (or with no mode at all).
   Future<void> startConnected({
     PendulumMode mode = PendulumMode.stabilize,
+    bool unknownMode = false,
   }) async {
     await session.start();
     link.setState(LinkConnectionState.connected);
-    link.emitTelemetry(mode);
+    link.emitTelemetry(unknownMode ? null : mode);
     await tester.pump();
   }
 
@@ -134,10 +140,15 @@ class Harness {
   Future<void> run(
     int milliseconds, {
     PendulumMode? mode = PendulumMode.stabilize,
+    bool unknownMode = false,
   }) async {
     for (var elapsed = 0; elapsed < milliseconds; elapsed += 50) {
       now = now.add(const Duration(milliseconds: 50));
-      if (mode != null) link.emitTelemetry(mode);
+      if (unknownMode) {
+        link.emitTelemetry(null);
+      } else if (mode != null) {
+        link.emitTelemetry(mode);
+      }
       if (roll != null) sensor.add(_accelerometerEvent(roll!));
       await tester.pump(const Duration(milliseconds: 50));
     }
@@ -202,6 +213,10 @@ void main() {
         PendulumSession.emergencyMaxAttempts,
       );
       expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      expect(
+        harness.session.feedback?.status,
+        CommandFeedbackStatus.unconfirmed,
+      );
       harness.finish();
     });
 
@@ -355,12 +370,8 @@ void main() {
       await harness.startConnected();
       harness.session.startHold(HoldDirection.right);
       await harness.run(500);
-      final lastTarget =
-          harness.link.setTargets.last.targetCartPositionNormalized!;
-      expect(
-        lastTarget,
-        closeTo(0.5 * holdTargetSpeedNormalizedPerSecond, 0.03),
-      );
+      final lastTarget = harness.link.setTargets.last.targetCartPositionMeters!;
+      expect(lastTarget, closeTo(0.5 * holdTargetSpeedMetersPerSecond, 0.03));
       harness.finish();
     });
 
@@ -562,7 +573,7 @@ void main() {
       await harness.run(200, mode: PendulumMode.idle);
       expect(harness.link.setTargets, isNotEmpty);
       // The fake telemetry has the cart at 0 and an old target of 0, so check the sign and size.
-      final first = harness.link.setTargets.first.targetCartPositionNormalized!;
+      final first = harness.link.setTargets.first.targetCartPositionMeters!;
       expect(first, lessThan(0));
       expect(first, greaterThan(-0.1));
       harness.finish();
@@ -809,7 +820,7 @@ void main() {
       await harness.startConnected();
       harness.link.emitTelemetry(
         PendulumMode.stabilize,
-        cartPositionNormalized: -0.5,
+        cartPositionMeters: -0.3,
       );
       harness.roll = tiltFullScaleDegrees + 5;
       await harness.emitRoll(harness.roll!);
@@ -818,23 +829,23 @@ void main() {
 
       await harness.run(200);
       final firstTargets = harness.link.setTargets
-          .map((command) => command.targetCartPositionNormalized!)
+          .map((command) => command.targetCartPositionMeters!)
           .toList();
       expect(firstTargets, isNotEmpty);
-      expect(firstTargets.first, closeTo(-0.5, 0.05));
+      expect(firstTargets.first, closeTo(-0.3, 0.02));
 
       await harness.run(4000);
       final targets = harness.link.setTargets
-          .map((command) => command.targetCartPositionNormalized!)
+          .map((command) => command.targetCartPositionMeters!)
           .toList();
       // Never faster than the hold speed (20 Hz ticks, small tolerance), and it arrives.
       for (var index = 1; index < targets.length; index++) {
         expect(
           targets[index] - targets[index - 1],
-          lessThanOrEqualTo(holdTargetSpeedNormalizedPerSecond * 0.25),
+          lessThanOrEqualTo(holdTargetSpeedMetersPerSecond * 0.25),
         );
       }
-      expect(targets.last, closeTo(0.9, 1e-9));
+      expect(targets.last, closeTo(targetLimitMeters, 1e-9));
       harness.finish();
     });
 
@@ -851,14 +862,17 @@ void main() {
       harness.roll = -tiltFullScaleDegrees;
       await harness.run(1500);
       expect(
-        harness.link.setTargets.last.targetCartPositionNormalized,
-        closeTo(-0.9, 0.02),
+        harness.link.setTargets.last.targetCartPositionMeters,
+        closeTo(-targetLimitMeters, 0.01),
       );
       // The first tilted samples already moved the target faster than the hold ramp would.
       final targets = harness.link.setTargets
-          .map((command) => command.targetCartPositionNormalized!)
+          .map((command) => command.targetCartPositionMeters!)
           .toList();
-      expect(targets[3].abs(), greaterThan(0.4 * 0.2));
+      expect(
+        targets[3].abs(),
+        greaterThan(holdTargetSpeedMetersPerSecond * 0.2),
+      );
       harness.finish();
     });
 
@@ -868,15 +882,15 @@ void main() {
       harness.roll = 15;
       await harness.emitRoll(15);
       await harness.run(1500);
-      expect(harness.session.tiltTargetNormalized, greaterThan(0.2));
+      expect(harness.session.tiltTargetMeters, greaterThan(0.08));
 
       harness.session.setLevel();
-      expect(harness.session.tiltTargetNormalized, closeTo(0, 1e-9));
+      expect(harness.session.tiltTargetMeters, closeTo(0, 1e-9));
       expect(harness.session.tiltRollDegrees, closeTo(0, 1e-9));
       harness.link.sent.clear();
       await harness.run(2500);
       expect(
-        harness.link.setTargets.last.targetCartPositionNormalized,
+        harness.link.setTargets.last.targetCartPositionMeters,
         closeTo(0, 1e-9),
       );
 
@@ -884,8 +898,8 @@ void main() {
       harness.roll = 25;
       await harness.run(1000);
       expect(
-        harness.session.tiltTargetNormalized,
-        closeTo(targetFromRollDegrees(10), 0.02),
+        harness.session.tiltTargetMeters,
+        closeTo(targetMetersFromRollDegrees(10), 0.01),
       );
       harness.finish();
     });
@@ -927,7 +941,7 @@ void main() {
       harness.session.centerTarget();
       expect(harness.session.tiltEnabled, isFalse);
       expect(harness.link.setTargets.length, 1);
-      expect(harness.link.setTargets.single.targetCartPositionNormalized, 0);
+      expect(harness.link.setTargets.single.targetCartPositionMeters, 0);
       expect(harness.session.feedback?.label, 'Center, tilt off');
 
       // It stays off, also across the next balancing.
@@ -1061,14 +1075,14 @@ void main() {
         harness.roll = tiltFullScaleDegrees;
         await harness.run(500);
         final targets = harness.link.setTargets
-            .map((command) => command.targetCartPositionNormalized!)
+            .map((command) => command.targetCartPositionMeters!)
             .toList();
         expect(targets, isNotEmpty);
         expect(targets.first.abs(), lessThan(0.1));
         for (var index = 1; index < targets.length; index++) {
           expect(
             targets[index] - targets[index - 1],
-            lessThanOrEqualTo(holdTargetSpeedNormalizedPerSecond * 0.25),
+            lessThanOrEqualTo(holdTargetSpeedMetersPerSecond * 0.25),
           );
         }
         harness.finish();
@@ -1197,6 +1211,337 @@ void main() {
 
       harness.session.setTiltControl(true);
       expect(harness.session.tiltEnabled, isTrue);
+      harness.finish();
+    });
+  });
+
+  group('firmware that sends only the four SI values (mode unknown)', () {
+    testWidgets('Left, Right and Center are not gated by the mode', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.link.emitTelemetry(null, cartPositionMeters: 0.1);
+      await tester.pump();
+
+      expect(harness.session.canMoveCart, isTrue);
+      expect(harness.session.blockedReason(ControlAction.holdMove), isNull);
+      expect(harness.session.blockedReason(ControlAction.centerTarget), isNull);
+
+      harness.session.startHold(HoldDirection.right);
+      await harness.run(500, unknownMode: true);
+      expect(harness.session.holdDirection, HoldDirection.right);
+      final targets = harness.link.setTargets
+          .map((command) => command.targetCartPositionMeters!)
+          .toList();
+      expect(targets, isNotEmpty);
+      // The hold starts from the cart position and moves right at the hold speed.
+      expect(targets.first, closeTo(0.1, 0.02));
+      expect(targets.last, greaterThan(targets.first));
+      harness.session.stopHold();
+
+      harness.link.sent.clear();
+      harness.session.centerTarget();
+      expect(harness.link.setTargets.single.targetCartPositionMeters, 0);
+      harness.finish();
+    });
+
+    testWidgets('tilt is manual only: no auto-on, switch-on works', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.roll = 0;
+      await harness.emitRoll(0);
+      await harness.run(500, unknownMode: true);
+      expect(harness.session.isStabilizing, isFalse);
+      expect(harness.session.tiltEnabled, isFalse);
+      expect(harness.session.blockedReason(ControlAction.tilt), isNull);
+
+      harness.session.setTiltControl(true);
+      expect(harness.session.tiltEnabled, isTrue);
+      harness.link.sent.clear();
+      await harness.run(300, unknownMode: true);
+      expect(harness.session.tiltEnabled, isTrue);
+      expect(harness.link.setTargets, isNotEmpty);
+      harness.finish();
+    });
+
+    testWidgets('Hold upright always sends hold_upright', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.holdUpright();
+      harness.session.holdUpright();
+      expect(harness.link.sent.map((command) => command.kind), [
+        CommandKind.holdUpright,
+        CommandKind.holdUpright,
+      ]);
+      harness.finish();
+    });
+
+    testWidgets('stale telemetry still blocks the cart buttons', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      expect(harness.session.canMoveCart, isTrue);
+      harness.now = harness.now.add(const Duration(milliseconds: 600));
+      expect(harness.session.canMoveCart, isFalse);
+      expect(
+        harness.session.blockedReason(ControlAction.holdUpright),
+        'No telemetry',
+      );
+      harness.finish();
+    });
+
+    testWidgets('a known mode still gates the buttons', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.swingUp);
+      expect(harness.session.canMoveCart, isFalse);
+      harness.link.emitTelemetry(PendulumMode.fault);
+      await tester.pump();
+      expect(harness.session.canMoveCart, isFalse);
+      harness.finish();
+    });
+  });
+
+  group('commands without acks', () {
+    testWidgets(
+      'the line says "Sent" first, then "no confirmation" after 1 s',
+      (tester) async {
+        final harness = Harness(tester);
+        await harness.startConnected(unknownMode: true);
+        harness.session.swingUp();
+        expect(harness.session.feedback?.label, 'Swing-up');
+        expect(harness.session.feedback?.status, CommandFeedbackStatus.sent);
+
+        await tester.pump(const Duration(milliseconds: 900));
+        expect(harness.session.feedback?.status, CommandFeedbackStatus.sent);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(
+          harness.session.feedback?.status,
+          CommandFeedbackStatus.unconfirmed,
+        );
+        harness.finish();
+      },
+    );
+
+    testWidgets('an ack inside the second keeps the normal path', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.swingUp();
+      harness.link.emitAck(harness.link.sent.last.id);
+      await tester.pump(const Duration(seconds: 2));
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.accepted);
+      harness.finish();
+    });
+
+    testWidgets('a late ack still turns an unconfirmed line into accepted', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.swingUp();
+      await tester.pump(const Duration(seconds: 2));
+      expect(
+        harness.session.feedback?.status,
+        CommandFeedbackStatus.unconfirmed,
+      );
+      harness.link.emitAck(harness.link.sent.last.id);
+      await tester.pump();
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.accepted);
+      harness.finish();
+    });
+
+    testWidgets('a newer command restarts the one-second wait', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.swingUp();
+      await tester.pump(const Duration(milliseconds: 800));
+      harness.session.stop();
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(harness.session.feedback?.label, 'Stop');
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.sent);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        harness.session.feedback?.status,
+        CommandFeedbackStatus.unconfirmed,
+      );
+      harness.finish();
+    });
+
+    testWidgets('emergency stop gives up after ten sends and says so', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.emergencyStop();
+      await harness.run(500, unknownMode: true);
+      // Still retrying, the line stays on "Sent" (no one-second "no confirmation" for e-stop).
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.sent);
+
+      await harness.run(2500, unknownMode: true);
+      expect(
+        harness.link.emergencyStops.length,
+        PendulumSession.emergencyMaxAttempts,
+      );
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      expect(harness.session.feedback?.label, emergencyStopLabel);
+      expect(
+        harness.session.feedback?.status,
+        CommandFeedbackStatus.unconfirmed,
+      );
+
+      // It gave up: no more sends.
+      final sends = harness.link.emergencyStops.length;
+      await harness.run(1000, unknownMode: true);
+      expect(harness.link.emergencyStops.length, sends);
+      harness.finish();
+    });
+
+    testWidgets('an ack for the emergency stop still ends the retries', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.emergencyStop();
+      await harness.run(400, unknownMode: true);
+      harness.link.emitAck(harness.link.emergencyStops.first.id);
+      await tester.pump();
+      expect(
+        harness.session.emergencyStopState,
+        EmergencyStopState.acknowledged,
+      );
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.accepted);
+      harness.finish();
+    });
+  });
+
+  group('after the emergency stop gave up', () {
+    Future<Harness> giveUp(WidgetTester tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.roll = 0;
+      await harness.emitRoll(0);
+      harness.session.emergencyStop();
+      await harness.run(3000, unknownMode: true);
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      return harness;
+    }
+
+    testWidgets('movement and hold_upright stay blocked until Stop', (
+      tester,
+    ) async {
+      final harness = await giveUp(tester);
+      expect(harness.session.canMoveCart, isFalse);
+      for (final action in [
+        ControlAction.holdMove,
+        ControlAction.centerTarget,
+        ControlAction.holdUpright,
+        ControlAction.tilt,
+      ]) {
+        expect(
+          harness.session.blockedReason(action),
+          'Press Stop first',
+          reason: '$action',
+        );
+      }
+      final sentBefore = harness.link.sent.length;
+      harness.session.startHold(HoldDirection.right);
+      harness.session.centerTarget();
+      harness.session.holdUpright();
+      harness.session.setTiltControl(true);
+      await harness.run(500, unknownMode: true);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      expect(harness.session.tiltEnabled, isFalse);
+      expect(harness.link.sent.length, sentBefore);
+
+      harness.session.stop();
+      await harness.run(100, unknownMode: true);
+      expect(harness.session.emergencyStopState, EmergencyStopState.none);
+      expect(harness.session.canMoveCart, isTrue);
+      harness.link.sent.clear();
+      harness.session.startHold(HoldDirection.right);
+      await harness.run(300, unknownMode: true);
+      expect(harness.link.setTargets, isNotEmpty);
+      harness.session.stopHold();
+      harness.session.holdUpright();
+      expect(harness.link.sent.last.kind, CommandKind.holdUpright);
+      harness.finish();
+    });
+
+    testWidgets('a late ack for the last e-stop confirms it', (tester) async {
+      final harness = await giveUp(tester);
+      harness.link.emitAck(harness.link.emergencyStops.last.id);
+      await tester.pump();
+      expect(
+        harness.session.emergencyStopState,
+        EmergencyStopState.acknowledged,
+      );
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.accepted);
+      // Still not cleared: only Stop releases it.
+      expect(harness.session.canMoveCart, isFalse);
+      harness.finish();
+    });
+
+    testWidgets('an ack for some other id does not', (tester) async {
+      final harness = await giveUp(tester);
+      harness.link.emitAck(harness.link.emergencyStops.last.id + 50);
+      await tester.pump();
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      harness.finish();
+    });
+  });
+
+  group('faults and broken samples', () {
+    testWidgets('a fault alone blocks movement even with an unknown mode', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.link.emitTelemetry(null, fault: 'rod_fell');
+      await tester.pump();
+      expect(harness.session.canMoveCart, isFalse);
+      for (final action in [
+        ControlAction.holdMove,
+        ControlAction.centerTarget,
+        ControlAction.holdUpright,
+      ]) {
+        expect(
+          harness.session.blockedReason(action),
+          'Fault: rod_fell — press Stop',
+          reason: '$action',
+        );
+      }
+      harness.session.startHold(HoldDirection.left);
+      expect(harness.session.holdDirection, HoldDirection.none);
+
+      // A sample without the fault (cleared by idle / Stop) unblocks it.
+      harness.link.emitTelemetry(null);
+      await tester.pump();
+      expect(harness.session.canMoveCart, isTrue);
+      harness.finish();
+    });
+
+    testWidgets('a non-finite accelerometer sample never reaches set_target', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected();
+      harness.roll = 20;
+      await harness.emitRoll(20);
+      await harness.run(500);
+      expect(harness.session.tiltEnabled, isTrue);
+      harness.sensor.add(
+        AccelerometerEvent(double.nan, 0, 9.81, DateTime(2026)),
+      );
+      await harness.run(500);
+      expect(harness.link.setTargets, isNotEmpty);
+      for (final command in harness.link.setTargets) {
+        expect(command.targetCartPositionMeters!.isFinite, isTrue);
+      }
       harness.finish();
     });
   });

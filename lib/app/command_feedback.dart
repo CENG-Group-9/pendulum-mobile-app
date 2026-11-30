@@ -2,7 +2,8 @@
 const String emergencyStopLabel = 'EMERGENCY STOP';
 
 /// Where the last button command stands, shown in the status line under the twin.
-enum CommandFeedbackStatus { sent, accepted, rejected, blocked }
+/// `unconfirmed`: sent, but the device gave no ack (firmware without acks, or a lost command).
+enum CommandFeedbackStatus { sent, unconfirmed, accepted, rejected, blocked }
 
 class CommandFeedback {
   const CommandFeedback({

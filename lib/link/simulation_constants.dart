@@ -178,7 +178,8 @@ const double lqrVoltageWeight = 0.35;
 
 // --- Stabilize mode ---
 
-const double targetRampNormalizedPerSecond = 0.8;
+/// Speed of the ramped LQR target: 0.8 of the rail half travel per second (0.336 m/s).
+const double targetRampMetersPerSecond = 0.8 * railHalfTravelMeters;
 
 /// Largest change of the motor voltage per second on every path (stabilize, swing-up, jog, centring):
 /// the BTS7960 PWM ramp is assumed to take 25 ms for 12 V; the driver being disabled cuts it at once.

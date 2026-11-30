@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -8,13 +7,14 @@ import 'pendulum_link.dart';
 
 typedef WebSocketChannelFactory = WebSocketChannel Function(Uri uri);
 
-/// WebSocket link to the ESP32: heartbeat every 200 ms, automatic reconnect.
+/// WebSocket link to the ESP32: text lines both ways, heartbeat every 200 ms, automatic reconnect.
 class WebSocketLink implements PendulumLink {
   WebSocketLink({
     Uri? uri,
     WebSocketChannelFactory? channelFactory,
     this.reconnectDelay = const Duration(seconds: 1),
     this.connectTimeout = const Duration(seconds: 5),
+    this.modeExpiry = const Duration(seconds: 1),
   }) : _uri = uri ?? Uri.parse(esp32WebSocketUrl),
        _channelFactory = channelFactory ?? WebSocketChannel.connect;
 
@@ -22,6 +22,9 @@ class WebSocketLink implements PendulumLink {
   final WebSocketChannelFactory _channelFactory;
   final Duration reconnectDelay;
   final Duration connectTimeout;
+
+  /// A `mode,` line is only trusted this long; later samples then carry no mode.
+  final Duration modeExpiry;
 
   final StreamController<Telemetry> _telemetryController =
       StreamController.broadcast();
@@ -36,6 +39,10 @@ class WebSocketLink implements PendulumLink {
   LinkConnectionState _state = LinkConnectionState.disconnected;
   bool _wantsConnection = false;
   bool _disposed = false;
+  // Last mode and fault announced by tagged lines; the plain CSV sample carries neither.
+  PendulumMode? _mode;
+  final Stopwatch _modeAge = Stopwatch();
+  String? _fault;
   // Bumped on every connect/disconnect so a stale connection attempt can tell it was superseded.
   int _attempt = 0;
 
@@ -71,7 +78,11 @@ class WebSocketLink implements PendulumLink {
 
   @override
   void send(Command command) {
-    if (_state != LinkConnectionState.connected) return;
+    if (_state != LinkConnectionState.connected || !command.hasSendableTarget) {
+      return;
+    }
+    // Going idle is how a fault is cleared: stop reporting it until the device says so again.
+    if (command.kind == CommandKind.idle) _fault = null;
     _channel?.sink.add(command.encode());
   }
 
@@ -102,6 +113,9 @@ class WebSocketLink implements PendulumLink {
       return;
     }
     _channel = channel;
+    _mode = null;
+    _modeAge.reset();
+    _fault = null;
     _subscription = channel.stream.listen(
       _handleFrame,
       onError: (_) => _handleConnectionLost(),
@@ -110,7 +124,7 @@ class WebSocketLink implements PendulumLink {
     );
     _heartbeatTimer = Timer.periodic(
       heartbeatInterval,
-      (_) => _channel?.sink.add(heartbeatFrame),
+      (_) => _channel?.sink.add(heartbeatLine),
     );
     _setState(LinkConnectionState.connected);
   }
@@ -127,19 +141,24 @@ class WebSocketLink implements PendulumLink {
 
   void _handleFrame(dynamic frame) {
     if (frame is! String) return;
-    try {
-      final decoded = jsonDecode(frame);
-      if (decoded is! Map<String, Object?>) return;
-      switch (decoded['type']) {
-        case 'telemetry':
-          final telemetry = Telemetry.fromJson(decoded);
-          if (telemetry != null) _telemetryController.add(telemetry);
-        case 'ack':
-          final ack = Ack.fromJson(decoded);
-          if (ack != null) _ackController.add(ack);
+    for (final line in parseDeviceMessage(frame)) {
+      switch (line) {
+        case TelemetryLine(:final telemetry):
+          if (_mode != null && _modeAge.elapsed > modeExpiry) _mode = null;
+          _telemetryController.add(
+            telemetry.withModeAndFault(mode: _mode, fault: _fault),
+          );
+        case AckLine(:final ack):
+          _ackController.add(ack);
+        case ModeLine(:final mode):
+          _mode = mode;
+          _modeAge
+            ..reset()
+            ..start();
+          if (mode != PendulumMode.fault) _fault = null;
+        case FaultLine(:final name):
+          _fault = name;
       }
-    } catch (_) {
-      // Malformed frames are dropped.
     }
   }
 

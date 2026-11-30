@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../app/pendulum_session.dart';
@@ -107,17 +109,15 @@ class HomePage extends StatelessWidget {
                                               12,
                                             ),
                                             child: TwinView(
-                                              cartPositionNormalized:
+                                              cartPositionMeters:
                                                   telemetry
-                                                      ?.cartPositionNormalized ??
+                                                      ?.cartPositionMeters ??
                                                   0,
-                                              rodAngleDegrees:
-                                                  telemetry?.rodAngleDegrees ??
-                                                  180,
-                                              targetCartPositionNormalized:
-                                                  telemetry
-                                                      ?.targetCartPositionNormalized ??
-                                                  0,
+                                              rodAngleRadians:
+                                                  telemetry?.rodAngleRadians ??
+                                                  math.pi,
+                                              targetCartPositionMeters: telemetry
+                                                  ?.targetCartPositionMeters,
                                               isDimmed:
                                                   !isLive ||
                                                   telemetry.mode ==
