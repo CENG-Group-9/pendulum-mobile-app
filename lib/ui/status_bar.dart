@@ -31,17 +31,29 @@ String modeLabel(PendulumMode? mode) {
   }
 }
 
-/// Numeric telemetry in SI units; the target only when the device reports one.
-String _valuesText(Telemetry telemetry) {
-  final target = telemetry.targetCartPositionMeters;
-  return 'Position ${telemetry.cartPositionMeters.toStringAsFixed(3)} m'
-      '   Speed ${telemetry.cartVelocityMetersPerSecond.toStringAsFixed(3)} m/s'
-      '${target == null ? '' : '   Target ${target.toStringAsFixed(3)} m'}\n'
-      'Angle ${telemetry.rodAngleRadians.toStringAsFixed(3)} rad'
-      '   Angular speed ${telemetry.rodAngularVelocityRadiansPerSecond.toStringAsFixed(2)} rad/s';
+/// Fixed-width number: always a sign, fixed decimals (a value that rounds to zero is "+").
+String signedFixed(double value, int decimals) {
+  if (value.isNaN) {
+    return 'NaN';
+  }
+  if (value.isInfinite) {
+    return value < 0 ? '-∞' : '+∞';
+  }
+  final digits = value.abs().toStringAsFixed(decimals);
+  final isZero = double.parse(digits) == 0;
+  return '${value < 0 && !isZero ? '-' : '+'}$digits';
 }
 
-/// Connection, mode, controller, fault and numeric telemetry.
+const double _statusFontSize = 13;
+const double _statusLineHeightFactor = 1.3;
+const TextStyle _tabularStyle = TextStyle(
+  fontSize: _statusFontSize,
+  height: _statusLineHeightFactor,
+  fontFeatures: [FontFeature.tabularFigures()],
+);
+
+/// Connection, mode, controller, fault and numeric telemetry. The layout is fixed: its height
+/// depends only on the text scale, never on the values.
 class StatusBar extends StatelessWidget {
   const StatusBar({
     super.key,
@@ -52,15 +64,37 @@ class StatusBar extends StatelessWidget {
   final LinkConnectionState connectionState;
   final Telemetry? telemetry;
 
+  /// One line of fixed height; the text shrinks to fit instead of wrapping.
+  Widget _cell(BuildContext context, String text, {int flex = 1}) {
+    final lineHeight = MediaQuery.textScalerOf(context)
+        .scale(_statusFontSize * _statusLineHeightFactor);
+    return Expanded(
+      flex: flex,
+      child: SizedBox(
+        height: lineHeight,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(text, maxLines: 1, softWrap: false, style: _tabularStyle),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final current = telemetry;
     final fault = current?.fault;
+    final target = current?.targetCartPositionMeters;
     final connectionColor = switch (connectionState) {
       LinkConnectionState.connected => Colors.green,
       LinkConnectionState.connecting => Colors.orange,
       LinkConnectionState.disconnected => Colors.red,
     };
+    String value(double? v, int decimals, String unit) =>
+        v == null ? '—' : '${signedFixed(v, decimals)} $unit';
+    final lineHeight = MediaQuery.textScalerOf(context)
+        .scale(_statusFontSize * _statusLineHeightFactor);
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -68,38 +102,83 @@ class StatusBar extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Wrap(
-              spacing: 16,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.circle, size: 12, color: connectionColor),
-                    const SizedBox(width: 6),
-                    Text(connectionLabel(connectionState)),
-                  ],
-                ),
-                Text('Mode: ${modeLabel(current?.mode)}'),
-                Text(
-                  'Controller: ${current?.controller?.wireName.toUpperCase() ?? '—'}',
-                ),
-                Text(
-                  'Fault: ${fault ?? '—'}',
-                  style: TextStyle(
-                    color: fault == null ? null : Colors.red,
-                    fontWeight: fault == null ? null : FontWeight.bold,
+            SizedBox(
+              height: lineHeight,
+              child: Row(
+                children: [
+                  Icon(Icons.circle, size: 12, color: connectionColor),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    flex: 4,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        connectionLabel(connectionState),
+                        maxLines: 1,
+                        softWrap: false,
+                        style: _tabularStyle,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  _cell(context, 'Mode: ${modeLabel(current?.mode)}', flex: 6),
+                  const SizedBox(width: 8),
+                  _cell(
+                    context,
+                    'Controller: ${current?.controller?.wireName.toUpperCase() ?? '—'}',
+                    flex: 5,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 5,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Fault: ${fault ?? '—'}',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: _tabularStyle.copyWith(
+                          color: fault == null ? null : Colors.red,
+                          fontWeight: fault == null ? null : FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 6),
-            Text(
-              current == null ? 'Waiting for data...' : _valuesText(current),
-              style: const TextStyle(
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
+            Row(
+              children: [
+                _cell(
+                  context,
+                  'Position ${value(current?.cartPositionMeters, 3, 'm')}',
+                ),
+                const SizedBox(width: 8),
+                _cell(
+                  context,
+                  'Speed ${value(current?.cartVelocityMetersPerSecond, 3, 'm/s')}',
+                ),
+                const SizedBox(width: 8),
+                _cell(context, 'Target ${value(target, 3, 'm')}'),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                _cell(
+                  context,
+                  'Angle ${value(current?.rodAngleRadians, 3, 'rad')}',
+                ),
+                const SizedBox(width: 8),
+                _cell(
+                  context,
+                  'Angular speed ${value(current?.rodAngularVelocityRadiansPerSecond, 2, 'rad/s')}',
+                  flex: 2,
+                ),
+              ],
             ),
           ],
         ),

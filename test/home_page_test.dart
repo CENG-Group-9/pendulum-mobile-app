@@ -1,10 +1,49 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pendulum_mobile_app/app/pendulum_session.dart';
+import 'package:pendulum_mobile_app/link/pendulum_link.dart';
+import 'package:pendulum_mobile_app/protocol/protocol.dart';
 import 'package:pendulum_mobile_app/main.dart';
 import 'package:pendulum_mobile_app/ui/control_panel.dart';
 import 'package:pendulum_mobile_app/ui/home_page.dart';
 import 'package:pendulum_mobile_app/ui/twin_view.dart';
+
+/// A link the test feeds with arbitrary telemetry.
+class _ScriptedLink implements PendulumLink {
+  final StreamController<Telemetry> telemetryController =
+      StreamController.broadcast();
+  final StreamController<LinkConnectionState> stateController =
+      StreamController.broadcast();
+
+  @override
+  Stream<Telemetry> get telemetry => telemetryController.stream;
+
+  @override
+  Stream<Ack> get acks => const Stream.empty();
+
+  @override
+  Stream<LinkConnectionState> get connectionStates => stateController.stream;
+
+  @override
+  LinkConnectionState get connectionState => LinkConnectionState.connected;
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> disconnect() async {}
+
+  @override
+  void send(Command command) {}
+
+  @override
+  Future<void> dispose() async {
+    unawaited(telemetryController.close());
+    unawaited(stateController.close());
+  }
+}
 
 void main() {
   testWidgets(
@@ -128,4 +167,79 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     session.dispose();
   });
+
+  testWidgets(
+    'the twin keeps exactly the same size whatever the telemetry and status line',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final link = _ScriptedLink();
+      final session = PendulumSession(
+        useAccelerometer: false,
+        linkFactory: (_) => link,
+      );
+      await tester.pumpWidget(MaterialApp(home: HomePage(session: session)));
+      await session.start();
+      await tester.pump(const Duration(milliseconds: 200));
+      link.telemetryController.add(
+        const Telemetry(
+          cartPositionMeters: 0,
+          cartVelocityMetersPerSecond: 0,
+          rodAngleRadians: 3,
+          rodAngularVelocityRadiansPerSecond: 0,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(tester.takeException(), isNull);
+
+      Size twin() => tester.getSize(find.byType(TwinView));
+      final reference = twin();
+      expect(reference.height, greaterThanOrEqualTo(minTwinHeight));
+
+      Telemetry make({
+        double position = 0,
+        double? target,
+        PendulumMode? mode,
+        String? fault,
+        double speed = 0,
+      }) => Telemetry(
+        cartPositionMeters: position,
+        cartVelocityMetersPerSecond: speed,
+        rodAngleRadians: position,
+        rodAngularVelocityRadiansPerSecond: speed,
+        targetCartPositionMeters: target,
+        mode: mode,
+        fault: fault,
+      );
+
+      final variants = <Telemetry>[
+        make(position: -12345.678, speed: -99999.999),
+        make(position: 0.007, speed: 0.0004),
+        make(position: -0.036, target: 0),
+        make(position: 0.5, target: -0.123456, mode: PendulumMode.stabilize),
+        make(
+          mode: PendulumMode.fault,
+          fault: 'a_very_long_fault_name_that_would_wrap_somewhere',
+        ),
+        make(position: 0.1, mode: PendulumMode.idle),
+      ];
+      for (final telemetry in variants) {
+        link.telemetryController.add(telemetry);
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(twin(), reference);
+      }
+
+      for (final message in [
+        'A very long message that certainly needs more than one line to show in full on a phone',
+        'Short',
+      ]) {
+        session.reportBlocked('x', message);
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(twin(), reference);
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      session.dispose();
+    },
+  );
 }

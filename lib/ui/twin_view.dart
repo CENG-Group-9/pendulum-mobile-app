@@ -41,6 +41,24 @@ class _TwinViewState extends State<TwinView> {
   Timer? _doubleTapTimer;
   Offset? _firstTapPosition;
 
+  // The camera fit follows the canvas size only when it changes by more than this many pixels,
+  // so a 1-2 px layout change never shows up as a zoom.
+  static const double _fitToleranceDeviceIndependentPixels = 6;
+  Size? _fitSize;
+
+  Size _stableFitSize(Size actual) {
+    final current = _fitSize;
+    if (current == null ||
+        (actual.width - current.width).abs() >
+            _fitToleranceDeviceIndependentPixels ||
+        (actual.height - current.height).abs() >
+            _fitToleranceDeviceIndependentPixels) {
+      _fitSize = actual;
+      return actual;
+    }
+    return current;
+  }
+
   @override
   void dispose() {
     _doubleTapTimer?.cancel();
@@ -123,16 +141,31 @@ class _TwinViewState extends State<TwinView> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            CustomPaint(
-              size: Size.infinite,
-              painter: TwinPainter(
-                cartPositionMeters: widget.cartPositionMeters,
-                rodAngleRadians: widget.rodAngleRadians,
-                targetCartPositionMeters: widget.targetCartPositionMeters,
-                isDimmed: widget.isDimmed,
-                yawDegrees: _camera.yawDegrees,
-                pitchDegrees: _camera.pitchDegrees,
-                zoom: _camera.zoom,
+            // Positioned: the parent measures intrinsic heights, which a LayoutBuilder rejects.
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final fitSize = _stableFitSize(constraints.biggest);
+                  return OverflowBox(
+                    minWidth: fitSize.width,
+                    maxWidth: fitSize.width,
+                    minHeight: fitSize.height,
+                    maxHeight: fitSize.height,
+                    child: CustomPaint(
+                      size: fitSize,
+                      painter: TwinPainter(
+                        cartPositionMeters: widget.cartPositionMeters,
+                        rodAngleRadians: widget.rodAngleRadians,
+                        targetCartPositionMeters:
+                            widget.targetCartPositionMeters,
+                        isDimmed: widget.isDimmed,
+                        yawDegrees: _camera.yawDegrees,
+                        pitchDegrees: _camera.pitchDegrees,
+                        zoom: _camera.zoom,
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
             Positioned(

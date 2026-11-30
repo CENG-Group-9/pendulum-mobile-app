@@ -27,6 +27,14 @@ class CommandStatusLine extends StatelessWidget {
 
   final CommandFeedback? feedback;
 
+  static const double _fontSize = 14;
+  static const double _lineHeightFactor = 1.3;
+  static const StrutStyle _strut = StrutStyle(
+    fontSize: _fontSize,
+    height: _lineHeightFactor,
+    forceStrutHeight: true,
+  );
+
   @override
   Widget build(BuildContext context) {
     final current = feedback;
@@ -61,9 +69,15 @@ class CommandStatusLine extends StatelessWidget {
         text = current!.message ?? 'Not available right now';
         color = Colors.orange.shade800;
     }
+    // Fixed height for two lines at the current text scale, whatever the message, so the
+    // twin above never resizes.
+    final lineHeight = MediaQuery.textScalerOf(context)
+        .scale(_fontSize * _lineHeightFactor);
     return Container(
       key: const ValueKey('command-status-line'),
       width: double.infinity,
+      height: 2 * lineHeight + 12,
+      alignment: Alignment.centerLeft,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.1),
@@ -76,12 +90,27 @@ class CommandStatusLine extends StatelessWidget {
               text,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: color, fontWeight: FontWeight.w600),
+              strutStyle: _strut,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w600,
+                fontSize: _fontSize,
+                height: _lineHeightFactor,
+              ),
             ),
           ),
           if (trailing != null) ...[
             const SizedBox(width: 8),
-            Text(trailing, style: TextStyle(color: colors.onSurfaceVariant)),
+            Text(
+              trailing,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.onSurfaceVariant,
+                fontSize: _fontSize,
+                height: _lineHeightFactor,
+              ),
+            ),
           ],
         ],
       ),
