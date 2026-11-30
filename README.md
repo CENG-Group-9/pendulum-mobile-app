@@ -31,7 +31,7 @@ target, with a dead zone and clamp +-0.9. Right edge down means move right.
 
 | Folder | Content |
 |---|---|
-| `lib/protocol/` | Telemetry, Command, Ack types, JSON encode/decode, validation (parsers return null on bad input) |
+| `lib/protocol/` | Telemetry, Command, Ack types; CSV wire format in SI units (`x_m,v_mps,angle_rad,omega_radps`), parsers return null on bad input |
 | `lib/link/` | `PendulumLink`, `WebSocketLink`, `SimulatedLink`, `CartPoleSimulator` (pure physics, manual time step) |
 | `lib/control/` | Hold-to-move target logic and tilt mapping (pure Dart) |
 | `lib/app/` | `PendulumSession`: owns the link, turns input into commands |
