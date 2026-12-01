@@ -5,14 +5,18 @@ import 'package:flutter/widgets.dart';
 import 'intro_painter.dart';
 import 'intro_particles.dart';
 import 'intro_scene.dart';
+import 'intro_sound.dart';
 
 /// Shows the Balerion intro over [child] (the app) on every start. The app builds underneath;
 /// when the intro ends it fades out and is removed from the tree.
-/// With system animations disabled the intro is skipped entirely.
+/// With system animations disabled the intro is skipped entirely, sound included.
 class BalerionIntroOverlay extends StatefulWidget {
-  const BalerionIntroOverlay({super.key, required this.child});
+  const BalerionIntroOverlay({super.key, required this.child, this.soundFactory});
 
   final Widget child;
+
+  /// Builds the intro's sound; tests pass a fake. Default: the audioplayers backend.
+  final IntroSound Function()? soundFactory;
 
   @override
   State<BalerionIntroOverlay> createState() => _BalerionIntroOverlayState();
@@ -38,7 +42,10 @@ class _BalerionIntroOverlayState extends State<BalerionIntroOverlay> {
       children: [
         widget.child,
         if (_active)
-          BalerionIntro(onFinished: () => setState(() => _active = false)),
+          BalerionIntro(
+            onFinished: () => setState(() => _active = false),
+            soundFactory: widget.soundFactory,
+          ),
       ],
     );
   }
@@ -47,10 +54,13 @@ class _BalerionIntroOverlayState extends State<BalerionIntroOverlay> {
 /// The intro itself: a Ticker advances [IntroScene], which is the repaint Listenable of
 /// [IntroPainter]; no setState per frame.
 class BalerionIntro extends StatefulWidget {
-  const BalerionIntro({super.key, required this.onFinished});
+  const BalerionIntro({super.key, required this.onFinished, this.soundFactory});
 
   /// Called once the fade-out has completed.
   final VoidCallback onFinished;
+
+  /// Builds the sound service; null means the real one.
+  final IntroSound Function()? soundFactory;
 
   @override
   State<BalerionIntro> createState() => _BalerionIntroState();
@@ -75,19 +85,42 @@ class _BalerionIntroState extends State<BalerionIntro>
   bool _fading = false;
   bool _finished = false;
 
-  // Sound cues would be scheduled on this clock (see intro.js CUES): ambience 0, wing kPass0, roar 1.5,
-  // breath kFire0, ignite kIgnite, impact kSlam, wildfire kWild. This port has no audio.
+  // Sound cues (kIntroCues) are played on this clock, from _onTick.
+  IntroSound? _sound;
+  bool _soundDone = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _safeSound(() {
+      _sound = (widget.soundFactory ?? AudioplayersIntroSound.new)();
+      _sound!.start();
+    });
+  }
+
+  /// Sound must never break or block the intro.
+  void _safeSound(void Function() f) {
+    if (_soundDone) return;
+    try {
+      f();
+    } catch (e) {
+      debugPrint('Intro sound failed: $e');
+    }
+  }
+
+  void _endSound() {
+    if (_soundDone) return;
+    _safeSound(() => _sound?.dispose());
+    _soundDone = true;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      // No frames run in the background, so the fade could not play: cut the sound now.
+      _endSound();
       _skip();
     }
   }
@@ -96,10 +129,12 @@ class _BalerionIntroState extends State<BalerionIntro>
     _now = elapsed.inMicroseconds / Duration.microsecondsPerSecond;
     if (_fadeStart < 0) {
       _scene.step(_now);
+      _safeSound(() => _sound?.update(_now));
       if (_now > kEnd) _skip();
     } else {
       final p = (_now - _fadeStart) / _fadeSeconds;
       if (p >= 1) {
+        _endSound();
         _scene.setFade(0);
         _ticker?.stop();
         if (!_finished) {
@@ -108,6 +143,7 @@ class _BalerionIntroState extends State<BalerionIntro>
         }
       } else {
         _scene.setFade(1 - p);
+        _safeSound(() => _sound?.fadeTo(1 - p));
       }
     }
   }
@@ -122,6 +158,7 @@ class _BalerionIntroState extends State<BalerionIntro>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _endSound();
     _ticker?.dispose();
     _scene.dispose();
     super.dispose();
