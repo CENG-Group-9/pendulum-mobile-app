@@ -63,6 +63,7 @@ class CommandStatusLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = feedback;
     final colors = Theme.of(context).colorScheme;
+    final site = BalerionColors.of(context);
     String text;
     Color color;
     String? trailing;
@@ -72,7 +73,7 @@ class CommandStatusLine extends StatelessWidget {
         color = colors.onSurfaceVariant;
       case CommandFeedbackStatus.sent:
         text = 'Sent: ${current!.label}';
-        color = colors.onSurface;
+        color = site.text;
       case CommandFeedbackStatus.unconfirmed:
         text = current!.label == emergencyStopLabel
             ? emergencyStopUnconfirmedText
@@ -91,14 +92,14 @@ class CommandStatusLine extends StatelessWidget {
         trailing = current.label;
       case CommandFeedbackStatus.blocked:
         text = current!.message ?? 'Not available right now';
-        color = Colors.orange.shade800;
+        color = site.neon ? Colors.orange : Colors.orange.shade800;
     }
     final driving = drivingVelocityMetersPerSecond;
     if (current?.status != CommandFeedbackStatus.blocked &&
         current?.label != emergencyStopLabel) {
       if (driving != null) {
         text = drivingText(driving);
-        color = colors.primary;
+        color = site.blue;
         trailing = null;
       } else if (driveJustStopped) {
         text = driveStoppedText;
@@ -116,10 +117,11 @@ class CommandStatusLine extends StatelessWidget {
       width: double.infinity,
       height: lineCount * lineHeight + (compact ? 8 : 12),
       alignment: Alignment.centerLeft,
-      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 4 : 6),
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 3 : 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(8),
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(cardRadius),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
       ),
       child: Row(
         children: [
@@ -131,6 +133,7 @@ class CommandStatusLine extends StatelessWidget {
               strutStyle: _strut,
               style: TextStyle(
                 color: color,
+                fontFamily: bodyFont,
                 fontWeight: FontWeight.w600,
                 fontSize: _fontSize,
                 height: _lineHeightFactor,

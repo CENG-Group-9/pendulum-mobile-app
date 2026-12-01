@@ -30,12 +30,12 @@ class ControlPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mode = session.isLinkConnected ? session.telemetry?.mode : null;
-    final gap = compact ? 3.0 : 8.0;
+    final gap = compact ? 3.0 : Space.x2;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        DriveSpeedSelector(session: session),
-        const SizedBox(height: 4),
+        DriveSpeedSelector(session: session, compact: compact),
+        SizedBox(height: compact ? 3.0 : 4.0),
         Row(
           children: [
             Expanded(
@@ -45,8 +45,8 @@ class ControlPanel extends StatelessWidget {
             Expanded(
               child: ControlButton(
                 label: 'Center',
-                style: ControlButtonStyle.tonal,
-                fontSize: 18,
+                icon: Icons.adjust,
+                style: ControlButtonStyle.center,
                 height: _buttonHeight,
                 blockedReason: session.blockedReason(
                   ControlAction.centerTarget,
@@ -72,6 +72,8 @@ class ControlPanel extends StatelessWidget {
             Expanded(
               child: ControlButton(
                 label: 'Hold upright',
+                icon: Icons.vertical_align_center,
+                style: ControlButtonStyle.primary,
                 height: _buttonHeight,
                 isActive: session.isHoldingUpright,
                 blockedReason: session.blockedReason(ControlAction.holdUpright),
@@ -84,6 +86,8 @@ class ControlPanel extends StatelessWidget {
             Expanded(
               child: ControlButton(
                 label: 'Swing-up',
+                icon: Icons.sync,
+                style: ControlButtonStyle.swing,
                 height: _buttonHeight,
                 isActive: mode == PendulumMode.swingUp,
                 blockedReason: session.blockedReason(ControlAction.swingUp),
@@ -96,8 +100,9 @@ class ControlPanel extends StatelessWidget {
             Expanded(
               child: ControlButton(
                 label: 'Stop',
+                icon: Icons.pause_circle_outline,
                 height: _buttonHeight,
-                style: ControlButtonStyle.outlined,
+                style: ControlButtonStyle.stop,
                 blockedReason: session.blockedReason(ControlAction.stop),
                 onBlockedTap: (reason) => session.reportBlocked('Stop', reason),
                 onPressed: session.stop,
@@ -119,8 +124,7 @@ class ControlPanel extends StatelessWidget {
     return ControlButton(
       label: label,
       icon: icon,
-      style: ControlButtonStyle.tonal,
-      fontSize: 18,
+      style: ControlButtonStyle.move,
       height: _buttonHeight,
       isActive: session.holdDirection == direction,
       blockedReason: session.blockedReason(ControlAction.holdMove),
@@ -134,24 +138,38 @@ class ControlPanel extends StatelessWidget {
 /// Speed of the direct drive in idle (Left / Right and full tilt); always shown so the layout
 /// does not jump when the mode changes, and only usable while the belt is driven directly.
 class DriveSpeedSelector extends StatelessWidget {
-  const DriveSpeedSelector({super.key, required this.session});
+  const DriveSpeedSelector({
+    super.key,
+    required this.session,
+    this.compact = false,
+  });
 
   final PendulumSession session;
 
+  /// A 36 px tall selector, for the landscape layout.
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
+    final site = BalerionColors.of(context);
     final isEnabled = session.usesDirectDrive;
     return Row(
       children: [
-        const Flexible(
+        Flexible(
           child: Text(
             'Speed (m/s)',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontWeight: FontWeight.w600),
+            style: TextStyle(
+              fontFamily: displayFont,
+              fontWeight: FontWeight.w600,
+              fontSize: 12,
+              letterSpacing: 0.6,
+              color: site.muted,
+            ),
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: Space.x2),
         Expanded(
           child: FittedBox(
             fit: BoxFit.scaleDown,
@@ -159,7 +177,12 @@ class DriveSpeedSelector extends StatelessWidget {
             child: SegmentedButton<double>(
               key: const ValueKey('drive-speed'),
               showSelectedIcon: false,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              style: ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                minimumSize: WidgetStatePropertyAll(
+                  Size(44, compact ? 36 : 44),
+                ),
+              ),
               segments: [
                 for (final speed in driveSpeedChoicesMetersPerSecond)
                   ButtonSegment(
@@ -194,6 +217,7 @@ class EmergencyStopButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return ControlButton(
       label: emergencyStopLabel,
+      icon: Icons.warning_amber_rounded,
       style: ControlButtonStyle.danger,
       height: height,
       heavyHaptic: true,
@@ -202,10 +226,14 @@ class EmergencyStopButton extends StatelessWidget {
   }
 }
 
-enum ControlButtonStyle { filled, tonal, outlined, danger }
+/// Colour role of a button. `primary` is the site's gradient button (red > purple > blue),
+/// `swing` its purple > blue sibling, `move` (blue) and `center` (purple) are tinted, `stop` is a
+/// neutral button with red text, `normal` is the site's plain `.btn`, `danger` is solid red.
+enum ControlButtonStyle { primary, swing, move, center, stop, normal, danger }
 
-/// A button with a visible pressed state (darker, slightly smaller, ripple), haptic feedback,
-/// an active look for the current mode, and a greyed look that still explains itself when tapped.
+/// A button with a visible pressed state (stronger fill and glow, slightly smaller, ripple),
+/// haptic feedback, an active look for the current mode, and a desaturated look that still
+/// explains itself when tapped.
 ///
 /// With [onReleased] it is a hold button: [onPressed] runs on finger down, [onReleased] on finger up.
 class ControlButton extends StatefulWidget {
@@ -217,11 +245,11 @@ class ControlButton extends StatefulWidget {
     this.onBlockedTap,
     this.blockedReason,
     this.icon,
-    this.style = ControlButtonStyle.filled,
+    this.style = ControlButtonStyle.normal,
     this.isActive = false,
     this.heavyHaptic = false,
     this.height = 48,
-    this.fontSize = 16,
+    this.fontSize = 15,
   });
 
   final String label;
@@ -295,67 +323,112 @@ class _ControlButtonState extends State<ControlButton> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final scheme = Theme.of(context).colorScheme;
     final site = BalerionColors.of(context);
     final isBlocked = widget.blockedReason != null;
+    final style = widget.style;
+    final isDanger = style == ControlButtonStyle.danger;
+    final lit = !isBlocked && (_isPressed || widget.isActive);
 
-    Color background;
+    Color? fill;
+    Gradient? gradient;
     Color foreground;
-    BorderSide? border;
-    switch (widget.style) {
-      case ControlButtonStyle.filled:
-        background = colors.primaryContainer;
-        foreground = colors.onPrimaryContainer;
-      case ControlButtonStyle.tonal:
-        background = colors.secondaryContainer;
-        foreground = colors.onSecondaryContainer;
-      case ControlButtonStyle.outlined:
-        background = colors.surface;
-        foreground = colors.primary;
-        border = BorderSide(color: colors.outline);
-      case ControlButtonStyle.danger:
-        background = site.neon ? SiteDark.red : Colors.red.shade700;
-        foreground = Colors.white;
-    }
-    if (widget.isActive && widget.style != ControlButtonStyle.danger) {
-      // Current mode: strong fill, a check mark and a ring.
-      background = colors.primary;
-      foreground = colors.onPrimary;
-      border = BorderSide(
-        color: site.neon ? Colors.white : colors.onSurface,
-        width: site.neon ? 1.5 : 3,
-      );
-    }
-    // In the dark theme the stop button and the active mode glow, like the site's neon.
-    final glow = isBlocked
-        ? const <BoxShadow>[]
-        : widget.style == ControlButtonStyle.danger
-        ? site.glow(site.red, blur: 24, alpha: 0.55)
-        : widget.isActive
-        ? site.glow(site.purple, blur: 18, alpha: 0.5)
-        : const <BoxShadow>[];
+    Color borderColor = site.line;
+    double borderWidth = 1;
+    List<BoxShadow> glow = const [];
+
     if (isBlocked) {
-      background = colors.onSurface.withValues(alpha: 0.08);
-      foreground = colors.onSurface.withValues(alpha: 0.38);
-      border = null;
-    }
-    if (_isPressed) {
-      background = Color.alphaBlend(
-        Colors.black.withValues(alpha: 0.22),
-        background,
-      );
+      // Desaturated: muted text, line border, no glow.
+      fill = scheme.onSurface.withValues(alpha: 0.05);
+      foreground = site.muted.withValues(alpha: 0.7);
+    } else {
+      switch (style) {
+        case ControlButtonStyle.primary:
+        case ControlButtonStyle.swing:
+          final isPrimary = style == ControlButtonStyle.primary;
+          final colors = isPrimary
+              ? [site.red, site.purple, site.blue]
+              : [site.purple, site.blue];
+          final darken = Colors.black.withValues(
+            alpha: _isPressed ? 0.25 : 0.0,
+          );
+          gradient = LinearGradient(
+            colors: [for (final c in colors) Color.alphaBlend(darken, c)],
+            stops: isPrimary ? const [0.08, 0.5, 0.92] : null,
+          );
+          foreground = Colors.white;
+          borderColor = Colors.transparent;
+          if (site.neon) {
+            glow = [
+              BoxShadow(
+                color: site.purple.withValues(
+                  alpha: widget.isActive ? 0.95 : 0.8,
+                ),
+                blurRadius: 28,
+                offset: const Offset(0, 8),
+                spreadRadius: -10,
+              ),
+              if (widget.isActive)
+                BoxShadow(
+                  color: site.purple.withValues(alpha: 0.9),
+                  blurRadius: 20,
+                  spreadRadius: 1,
+                ),
+            ];
+          }
+          if (widget.isActive) {
+            borderColor = site.neon ? Colors.white : site.text;
+            borderWidth = site.neon ? 1.5 : 2.5;
+          }
+        case ControlButtonStyle.move:
+        case ControlButtonStyle.center:
+          final accent = style == ControlButtonStyle.move
+              ? site.blue
+              : site.purple;
+          fill = accent.withValues(alpha: lit ? 0.38 : 0.15);
+          foreground = site.neon
+              ? Color.alphaBlend(Colors.white.withValues(alpha: 0.2), accent)
+              : accent;
+          borderColor = accent.withValues(alpha: lit ? 1 : 0.7);
+          borderWidth = lit ? 1.5 : 1;
+          if (lit) glow = site.glow(accent, blur: 20, alpha: 0.6);
+        case ControlButtonStyle.stop:
+          fill = site.surface;
+          foreground = site.neon ? site.bad : site.red;
+          if (_isPressed) {
+            borderColor = site.red;
+            borderWidth = 1.5;
+            fill = site.red.withValues(alpha: 0.14);
+          }
+        case ControlButtonStyle.normal:
+          fill = site.surface;
+          foreground = site.text;
+          if (_isPressed) {
+            fill = Color.alphaBlend(site.text.withValues(alpha: 0.1), fill);
+          }
+        case ControlButtonStyle.danger:
+          fill = site.red;
+          foreground = Colors.white;
+          borderColor = Colors.transparent;
+          if (_isPressed) {
+            fill = Color.alphaBlend(Colors.black.withValues(alpha: 0.22), fill);
+          }
+          glow = site.glow(site.red, blur: 28, alpha: 0.7);
+      }
     }
 
     final textStyle = TextStyle(
-      fontSize: widget.style == ControlButtonStyle.danger
-          ? 24
-          : widget.fontSize,
-      fontWeight: widget.style == ControlButtonStyle.danger || widget.isActive
-          ? FontWeight.bold
+      fontFamily: displayFont,
+      fontSize: isDanger ? 22 : widget.fontSize,
+      fontWeight: isDanger || widget.isActive
+          ? FontWeight.w700
           : FontWeight.w600,
-      letterSpacing: widget.style == ControlButtonStyle.danger ? 1.5 : null,
+      letterSpacing: isDanger ? 1.5 : 0.3,
       color: foreground,
     );
+    final radius = BorderRadius.circular(12);
+    final showCheck = widget.isActive && !isDanger && !isBlocked;
+    final iconSize = widget.fontSize + 5;
     return Semantics(
       button: true,
       selected: widget.isActive,
@@ -366,16 +439,17 @@ class _ControlButtonState extends State<ControlButton> {
         scale: _isPressed ? ControlButton.pressedScale : 1,
         duration: const Duration(milliseconds: 80),
         child: DecoratedBox(
+          key: const ValueKey('control-surface'),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            color: fill,
+            gradient: gradient,
+            borderRadius: radius,
+            border: Border.all(color: borderColor, width: borderWidth),
             boxShadow: glow,
           ),
           child: Material(
-            color: background,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: border ?? BorderSide.none,
-            ),
+            type: MaterialType.transparency,
+            borderRadius: radius,
             clipBehavior: Clip.antiAlias,
             child: Listener(
               onPointerDown: _handlePointerDown,
@@ -383,29 +457,35 @@ class _ControlButtonState extends State<ControlButton> {
               onPointerCancel: _handlePointerEnd,
               child: InkWell(
                 onTap: _handleTap,
+                borderRadius: radius,
                 child: SizedBox(
                   height: widget.height,
                   child: Center(
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (widget.isActive &&
-                              widget.style != ControlButtonStyle.danger) ...[
-                            Icon(
-                              Icons.check_circle,
-                              size: widget.fontSize + 2,
-                              color: foreground,
-                            ),
-                            const SizedBox(width: 6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (showCheck) ...[
+                              Icon(
+                                Icons.check_circle,
+                                size: iconSize,
+                                color: foreground,
+                              ),
+                              const SizedBox(width: 6),
+                            ] else if (widget.icon != null) ...[
+                              Icon(
+                                widget.icon,
+                                size: iconSize,
+                                color: foreground,
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Text(widget.label, style: textStyle),
                           ],
-                          if (widget.icon != null) ...[
-                            Icon(widget.icon, color: foreground),
-                            const SizedBox(width: 8),
-                          ],
-                          Text(widget.label, style: textStyle),
-                        ],
+                        ),
                       ),
                     ),
                   ),

@@ -33,6 +33,22 @@ String modeLabel(PendulumMode? mode) {
   }
 }
 
+/// Colour of a mode: Idle muted, Swing-up purple, Balancing green, Emergency / Fault red.
+Color modeColor(BalerionColors site, PendulumMode? mode) {
+  switch (mode) {
+    case null:
+    case PendulumMode.idle:
+      return site.muted;
+    case PendulumMode.swingUp:
+      return site.purple;
+    case PendulumMode.stabilize:
+      return site.good;
+    case PendulumMode.emergencyStop:
+    case PendulumMode.fault:
+      return site.red;
+  }
+}
+
 /// Fixed-width number: always a sign, fixed decimals (a value that rounds to zero is "+").
 String signedFixed(double value, int decimals) {
   if (value.isNaN) {
@@ -49,6 +65,8 @@ String signedFixed(double value, int decimals) {
 const double _statusFontSize = 13;
 const double _statusLineHeightFactor = 1.3;
 const TextStyle _tabularStyle = TextStyle(
+  fontFamily: displayFont,
+  fontWeight: FontWeight.w500,
   fontSize: _statusFontSize,
   height: _statusLineHeightFactor,
   fontFeatures: [FontFeature.tabularFigures()],
@@ -71,17 +89,38 @@ class StatusBar extends StatelessWidget {
   final bool compact;
 
   /// One line of fixed height; the text shrinks to fit instead of wrapping.
-  Widget _cell(BuildContext context, String text, {int flex = 1}) {
+  Widget _cell(BuildContext context, String text, {int flex = 1, Color? chip}) {
+    final site = BalerionColors.of(context);
     final lineHeight = MediaQuery.textScalerOf(context)
         .scale(_statusFontSize * _statusLineHeightFactor);
     return Expanded(
       flex: flex,
       child: SizedBox(
         height: lineHeight,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(text, maxLines: 1, softWrap: false, style: _tabularStyle),
+        child: DecoratedBox(
+          decoration: chip == null
+              ? const BoxDecoration()
+              : BoxDecoration(
+                  color: chip.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(lineHeight / 2),
+                  border: Border.all(color: chip.withValues(alpha: 0.6)),
+                ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: chip == null ? 0 : 8),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                text,
+                maxLines: 1,
+                softWrap: false,
+                style: _tabularStyle.copyWith(
+                  color: chip ?? site.text,
+                  fontWeight: chip == null ? null : FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -94,19 +133,19 @@ class StatusBar extends StatelessWidget {
     final target = current?.targetCartPositionMeters;
     final site = BalerionColors.of(context);
     final connectionColor = switch (connectionState) {
-      LinkConnectionState.connected => site.neon ? site.good : Colors.green,
+      LinkConnectionState.connected => site.good,
       LinkConnectionState.connecting => Colors.orange,
-      LinkConnectionState.disconnected => site.neon ? site.red : Colors.red,
+      LinkConnectionState.disconnected => site.red,
     };
     String value(double? v, int decimals, String unit) =>
         v == null ? '—' : '${signedFixed(v, decimals)} $unit';
     final lineHeight = MediaQuery.textScalerOf(context)
         .scale(_statusFontSize * _statusLineHeightFactor);
     if (compact) {
-      return Card(
-        margin: EdgeInsets.zero,
+      return DecoratedBox(
+        decoration: site.card(),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -122,6 +161,7 @@ class StatusBar extends StatelessWidget {
                       context,
                       'Mode: ${modeLabel(current?.mode)}',
                       flex: 5,
+                      chip: modeColor(site, current?.mode),
                     ),
                     const SizedBox(width: 6),
                     _cell(context, 'Fault: ${fault ?? '—'}', flex: 4),
@@ -155,10 +195,10 @@ class StatusBar extends StatelessWidget {
         ),
       );
     }
-    return Card(
-      margin: EdgeInsets.zero,
+    return DecoratedBox(
+      decoration: site.card(),
       child: Padding(
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -182,7 +222,12 @@ class StatusBar extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  _cell(context, 'Mode: ${modeLabel(current?.mode)}', flex: 6),
+                  _cell(
+                    context,
+                    'Mode: ${modeLabel(current?.mode)}',
+                    flex: 6,
+                    chip: modeColor(site, current?.mode),
+                  ),
                   const SizedBox(width: 8),
                   _cell(
                     context,

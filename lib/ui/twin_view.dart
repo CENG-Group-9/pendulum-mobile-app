@@ -170,14 +170,14 @@ class _TwinViewState extends State<TwinView> {
               ),
             ),
             Positioned(
-              left: 8,
-              bottom: 6,
+              left: 10,
+              bottom: 3,
               child: Text(
                 'Drag: rotate · Pinch: zoom · Double-tap: reset',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 9,
                   color: Theme.of(context).colorScheme.onSurface
-                      .withValues(alpha: 0.5),
+                      .withValues(alpha: 0.32),
                 ),
               ),
             ),

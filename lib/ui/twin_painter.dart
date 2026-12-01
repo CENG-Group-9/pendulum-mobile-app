@@ -85,6 +85,30 @@ class TwinPainter extends CustomPainter {
   static const Color _bumperColor = Color(0xFF1E1E1E);
   static const Color _targetColor = Color(0xFFF1C40F);
 
+  // Dark theme: lighter steels with rim shading so every part separates from the dark backdrop.
+  /// GT2 belt in the dark theme (light steel, thin darker edge).
+  static const Color darkBeltColor = Color(0xFFC9CED6);
+  static const Color darkBeltEdgeColor = Color(0xFF39404B);
+  static const Color darkSteelColor = Color(0xFFB7C0CC);
+  static const Color darkStandColor = Color(0xFF8E99A6);
+  static const Color darkMotorColor = Color(0xFF7A8594);
+  static const Color darkSlotColor = Color(0xFF39404B);
+  static const Color darkWheelColor = Color(0xFF6B7380);
+  static const Color darkBumperColor = Color(0xFF59606B);
+  static const Color darkEncoderColor = Color(0xFFC2B27A);
+
+  /// Backdrop of the twin panel in the dark theme: surface at the top, a purple-tinged floor below.
+  static const Color darkBackdropTopColor = Color(0xFF16131A);
+  static const Color darkBackdropBottomColor = Color(0xFF2A2333);
+
+  Color get _steel => neon ? darkSteelColor : _steelColor;
+  Color get _stand => neon ? darkStandColor : _standColor;
+  Color get _motor => neon ? darkMotorColor : _motorColor;
+  Color get _wheel => neon ? darkWheelColor : _wheelColor;
+  Color get _slot => neon ? darkSlotColor : _slotColor;
+  Color get _bumper => neon ? darkBumperColor : _bumperColor;
+  Color get _encoder => neon ? darkEncoderColor : _encoderColor;
+
   @override
   void paint(Canvas canvas, Size size) {
     final camera = TwinCamera(
@@ -224,14 +248,14 @@ class TwinPainter extends CustomPainter {
         _legSizeMeters,
         railTopHeightMeters - _railProfileHeightMeters,
         _legSizeMeters,
-        _standColor,
+        _stand,
       );
       addBox(
         WorldPoint(side * _legCentreXMeters, _footHeightMeters / 2, 0),
         0.05,
         _footHeightMeters,
         _footDepthMeters,
-        _standColor,
+        _stand,
       );
     }
     final beamCentreY =
@@ -241,7 +265,7 @@ class TwinPainter extends CustomPainter {
       0.9,
       _beamHeightMeters,
       _beamDepthMeters,
-      _standColor,
+      _stand,
       splitX: 6,
     );
     addBox(
@@ -249,7 +273,7 @@ class TwinPainter extends CustomPainter {
       railTotalLengthMeters,
       _railProfileHeightMeters,
       _railProfileDepthMeters,
-      _steelColor,
+      _steel,
       splitX: _railSegmentCount,
     );
     // V-slot lines: one slot on the front face, two on the top face (20x40 profile).
@@ -274,7 +298,7 @@ class TwinPainter extends CustomPainter {
           railFrontZ,
         ),
         0.006,
-        _slotColor,
+        _slot,
         depthBias: _lineDepthBiasMeters,
       );
       for (final slotZ in [-0.01, 0.01]) {
@@ -282,7 +306,7 @@ class TwinPainter extends CustomPainter {
           WorldPoint(startX, railTopY, slotZ),
           WorldPoint(endX, railTopY, slotZ),
           0.006,
-          _slotColor,
+          _slot,
           depthBias: _lineDepthBiasMeters,
         );
       }
@@ -310,7 +334,7 @@ class TwinPainter extends CustomPainter {
         0.02,
         0.03,
         0.03,
-        _bumperColor,
+        _bumper,
       );
     }
 
@@ -324,49 +348,49 @@ class TwinPainter extends CustomPainter {
       motorAxis,
       _motorRadiusMeters,
       0.025,
-      _steelColor,
+      _steel,
     );
     addDisc(
       WorldPoint(motorCentre.x, motorCentre.y, -0.0575),
       motorAxis,
       _motorRadiusMeters,
       0.05,
-      _motorColor,
+      _motor,
     );
     addDisc(
       WorldPoint(motorCentre.x, motorCentre.y, -0.0925),
       motorAxis,
       _motorRadiusMeters * 0.9,
       0.015,
-      _standColor,
+      _stand,
     );
     addBox(
       WorldPoint(motorCentre.x, motorCentre.y, -0.0345),
       0.05,
       0.05,
       0.003,
-      _standColor,
+      _stand,
     );
     addDisc(
       const WorldPoint(pulleyCentreXMeters, _beltHeightMeters, 0),
       const WorldPoint(0, 0, 1),
       pulleyRadiusMeters * 1.4,
       0.012,
-      _steelColor,
+      _steel,
     );
     addBox(
       const WorldPoint(-pulleyCentreXMeters, _beltHeightMeters, -0.015),
       0.03,
       0.04,
       0.03,
-      _standColor,
+      _stand,
     );
     addDisc(
       const WorldPoint(-pulleyCentreXMeters, _beltHeightMeters, 0),
       const WorldPoint(0, 0, 1),
       pulleyRadiusMeters * 1.4,
       0.012,
-      _steelColor,
+      _steel,
     );
     for (final runSide in [-1.0, 1.0]) {
       final runHeight = _beltHeightMeters + runSide * pulleyRadiusMeters;
@@ -381,7 +405,9 @@ class TwinPainter extends CustomPainter {
           WorldPoint(startX, runHeight, 0),
           WorldPoint(endX, runHeight, 0),
           0.006,
-          const Color(0xFF111111),
+          neon ? darkBeltColor : const Color(0xFF111111),
+          outlineColor: neon ? darkBeltEdgeColor : null,
+          outlinePixels: 1,
         );
       }
     }
@@ -408,7 +434,7 @@ class TwinPainter extends CustomPainter {
     final cartColor = (neon ? const Color(0xFFB026FF) : _cartColor).withValues(
       alpha: opacity,
     );
-    final wheelColor = _wheelColor.withValues(alpha: opacity);
+    final wheelColor = _wheel.withValues(alpha: opacity);
     addBox(
       WorldPoint(cartX, cartCentreY, 0),
       _cartWidthMeters,
@@ -436,9 +462,9 @@ class TwinPainter extends CustomPainter {
       0.03,
       0.02,
       0.012,
-      _standColor.withValues(alpha: opacity),
+      _stand.withValues(alpha: opacity),
     );
-    final armColor = _standColor.withValues(alpha: opacity);
+    final armColor = _stand.withValues(alpha: opacity);
     addBox(
       WorldPoint(cartX, cartCentreY - 0.012, 0.045),
       0.03,
@@ -455,7 +481,7 @@ class TwinPainter extends CustomPainter {
       const WorldPoint(0, 0, 1),
       _encoderRadiusMeters,
       _encoderBodyLengthMeters,
-      _encoderColor.withValues(alpha: opacity),
+      _encoder.withValues(alpha: opacity),
     );
     // Short shaft from the encoder body to the pivot hub.
     addDisc(
@@ -470,7 +496,7 @@ class TwinPainter extends CustomPainter {
       const WorldPoint(0, 0, 1),
       _encoderShaftRadiusMeters,
       _encoderShaftLengthMeters,
-      _steelColor.withValues(alpha: opacity),
+      _steel.withValues(alpha: opacity),
     );
 
     // Uniform aluminium rod (no tip disc).

@@ -334,6 +334,7 @@ void main() {
       );
       link.emitTelemetry(PendulumMode.stabilize);
       await tester.pump();
+      await tester.pump();
       expect(_buttonWidget(tester, 'Hold upright').isActive, isTrue);
       expect(_buttonWidget(tester, 'Swing-up').isActive, isFalse);
 

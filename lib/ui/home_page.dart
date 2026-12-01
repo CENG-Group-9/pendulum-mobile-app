@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_theme.dart';
@@ -9,6 +11,7 @@ import 'command_status_line.dart';
 import 'control_panel.dart';
 import 'status_bar.dart';
 import 'tilt_card.dart';
+import 'twin_painter.dart';
 import 'twin_view.dart';
 
 /// The twin never gets smaller than this; the page scrolls instead.
@@ -32,10 +35,16 @@ String? emergencyBannerText(EmergencyStopState state, bool isConnected) {
   }
 }
 
+Future<void> _systemOrientationSetter(List<DeviceOrientation> orientations) =>
+    SystemChrome.setPreferredOrientations(orientations);
+
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.session});
+  const HomePage({super.key, required this.session, this.setOrientations});
 
   final PendulumSession session;
+
+  /// Applies an orientation lock; defaults to [SystemChrome]. Tests inject a recorder.
+  final OrientationSetter? setOrientations;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -45,6 +54,39 @@ class _HomePageState extends State<HomePage> {
   PendulumSession get _session => widget.session;
 
   Orientation _reportedOrientation = Orientation.portrait;
+
+  /// True while the rotate button holds a portrait or landscape lock (memory only).
+  bool _orientationLocked = false;
+  Orientation _currentOrientation = Orientation.portrait;
+
+  void _applyOrientations(List<DeviceOrientation> orientations) {
+    final setter = widget.setOrientations ?? _systemOrientationSetter;
+    // Platforms that cannot lock the orientation (web) must not break the button.
+    try {
+      unawaited(setter(orientations).catchError((Object _) {}));
+    } catch (_) {}
+  }
+
+  /// Rotates at once: portrait locks landscape, landscape locks portrait.
+  void _rotate() {
+    setState(() => _orientationLocked = true);
+    _applyOrientations(
+      _currentOrientation == Orientation.portrait
+          ? landscapeOrientations
+          : portraitOrientations,
+    );
+  }
+
+  void _autoRotate() {
+    setState(() => _orientationLocked = false);
+    _applyOrientations(autoOrientations);
+  }
+
+  Widget _rotateButton() => RotateButton(
+    locked: _orientationLocked,
+    onRotate: _rotate,
+    onAuto: _autoRotate,
+  );
 
   /// Tells the session about a rotation after the frame, so the tilt restarts from the new orientation.
   void _reportOrientation(Orientation orientation) {
@@ -61,6 +103,7 @@ class _HomePageState extends State<HomePage> {
     return OrientationBuilder(
       builder: (context, orientation) {
         _reportOrientation(orientation);
+        _currentOrientation = orientation;
         final isLandscape = orientation == Orientation.landscape;
         return ListenableBuilder(
           listenable: _session,
@@ -69,12 +112,21 @@ class _HomePageState extends State<HomePage> {
               appBar: isLandscape
                   ? null
                   : AppBar(
-                      title: const GradientTitle('Inverted Pendulum'),
-                      actions: const [ThemeToggleButton()],
+                      toolbarHeight: 56,
+                      title: _appBarTitle(context),
+                      actions: [
+                        _rotateButton(),
+                        const SizedBox(width: Space.x2),
+                        const ThemeToggleButton(),
+                        const SizedBox(width: Space.x3),
+                      ],
                     ),
               body: SafeArea(
                 child: Padding(
-                  padding: const EdgeInsets.all(8),
+                  // Landscape is short: less vertical margin keeps everything on screen.
+                  padding: isLandscape
+                      ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+                      : const EdgeInsets.all(8),
                   child: isLandscape
                       ? _buildLandscape(context)
                       : _buildPortrait(context),
@@ -87,60 +139,151 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _linkSelector({bool compact = false}) {
-    return SizedBox(
-      width: double.infinity,
-      child: SegmentedButton<LinkKind>(
-        style: compact
-            ? const ButtonStyle(visualDensity: VisualDensity.compact)
-            : null,
-        segments: const [
-          ButtonSegment(
-            value: LinkKind.simulation,
-            label: Text('Simulation'),
-            icon: Icon(Icons.computer),
+  Widget _appBarTitle(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GradientTitle(
+          'Balerion',
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontSize: 20,
+            height: 1.1,
+            letterSpacing: 1,
           ),
-          ButtonSegment(
-            value: LinkKind.esp32,
-            label: Text('ESP32'),
-            icon: Icon(Icons.wifi),
+        ),
+        Text(
+          'Inverted Pendulum',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: bodyFont,
+            fontSize: 12,
+            height: 1.2,
+            color: BalerionColors.of(context).muted,
           ),
-        ],
-        selected: {_session.linkKind},
-        onSelectionChanged: (selection) => _session.selectLink(selection.first),
-      ),
+        ),
+      ],
     );
+  }
+
+  Widget _linkSelector({bool compact = false}) {
+    final selector = SegmentedButton<LinkKind>(
+      style: compact
+          ? const ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              minimumSize: WidgetStatePropertyAll(Size(44, 36)),
+            )
+          : null,
+      segments: const [
+        ButtonSegment(
+          value: LinkKind.simulation,
+          label: Text('Simulation'),
+          icon: Icon(Icons.computer),
+        ),
+        ButtonSegment(
+          value: LinkKind.esp32,
+          label: Text('ESP32'),
+          icon: Icon(Icons.wifi),
+        ),
+      ],
+      selected: {_session.linkKind},
+      onSelectionChanged: (selection) => _session.selectLink(selection.first),
+    );
+    // Landscape shares the row with two icon buttons: the selector shrinks to fit.
+    return compact
+        ? FittedBox(fit: BoxFit.scaleDown, child: selector)
+        : SizedBox(width: double.infinity, child: selector);
   }
 
   Widget _twinPanel(BuildContext context) {
     final telemetry = _session.telemetry;
     final isLive = telemetry != null;
     final site = BalerionColors.of(context);
+    final mode = telemetry?.mode;
+    final chipColor = modeColor(site, mode);
+    final chipText = telemetry == null
+        ? 'NO DATA'
+        : modeLabel(mode).toUpperCase();
+    // A framed card: a thin purple > blue gradient border in the dark theme, the line in light.
     return DecoratedBox(
       decoration: BoxDecoration(
-        border: Border.all(
-          color: site.neon
-              ? site.purple.withValues(alpha: 0.45)
-              : Theme.of(context).dividerColor,
-        ),
-        borderRadius: BorderRadius.circular(12),
-        // the site's dark sim panel: a deep gradient and a soft purple glow
         gradient: site.neon
-            ? const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [SiteDark.surface, SiteDark.bg2],
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  site.purple.withValues(alpha: 0.7),
+                  site.blue.withValues(alpha: 0.55),
+                ],
               )
             : null,
+        color: site.neon ? null : site.line,
+        borderRadius: BorderRadius.circular(cardRadius),
         boxShadow: site.glow(site.purple, blur: 26, alpha: 0.22),
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: TwinView(
-          cartPositionMeters: telemetry?.cartPositionMeters ?? 0,
-          rodAngleRadians: telemetry?.rodAngleRadians ?? math.pi,
-          targetCartPositionMeters: telemetry?.targetCartPositionMeters,
-          isDimmed: !isLive || telemetry.mode == PendulumMode.fault,
+      child: Padding(
+        padding: const EdgeInsets.all(1),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(cardRadius - 1),
+            gradient: site.neon
+                ? const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      TwinPainter.darkBackdropTopColor,
+                      TwinPainter.darkBackdropBottomColor,
+                    ],
+                  )
+                : null,
+            color: site.neon ? null : site.surface,
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(cardRadius - 1),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                TwinView(
+                  cartPositionMeters: telemetry?.cartPositionMeters ?? 0,
+                  rodAngleRadians: telemetry?.rodAngleRadians ?? math.pi,
+                  targetCartPositionMeters: telemetry?.targetCartPositionMeters,
+                  isDimmed: !isLive || telemetry.mode == PendulumMode.fault,
+                ),
+                Positioned(
+                  left: 10,
+                  top: 10,
+                  child: IgnorePointer(
+                    child: Container(
+                      key: const ValueKey('twin-mode-chip'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: chipColor.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: chipColor.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Text(
+                        chipText,
+                        style: TextStyle(
+                          fontFamily: displayFont,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                          color: chipColor,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -168,7 +311,7 @@ class _HomePageState extends State<HomePage> {
                 : (BalerionColors.of(context).neon
                       ? const Color(0xFFC81E2E)
                       : Colors.red.shade700),
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
             bannerText,
@@ -268,6 +411,9 @@ class _HomePageState extends State<HomePage> {
                       Row(
                         children: [
                           Expanded(child: _linkSelector(compact: true)),
+                          const SizedBox(width: 4),
+                          _rotateButton(),
+                          const SizedBox(width: 4),
                           const ThemeToggleButton(),
                         ],
                       ),
