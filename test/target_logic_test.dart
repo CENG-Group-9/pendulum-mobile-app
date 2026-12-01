@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pendulum_mobile_app/control/target_logic.dart';
 import 'package:pendulum_mobile_app/protocol/physical_constants.dart';
@@ -188,5 +190,134 @@ void main() {
       }
       expect(controller.targetMeters, 0);
     });
+  });
+
+  group('rollDegreesForOrientation', () {
+    double roll(PhoneOrientation orientation, double x, double y, double z) =>
+        rollDegreesForOrientation(
+          accelerationX: x,
+          accelerationY: y,
+          accelerationZ: z,
+          orientation: orientation,
+        );
+
+    test('portrait keeps the old mapping (roll from x)', () {
+      expect(roll(PhoneOrientation.portrait, 0, 9.81, 0), closeTo(0, 1e-9));
+      expect(roll(PhoneOrientation.portrait, -4.905, 0, 8.5), closeTo(30, 0.1));
+      expect(roll(PhoneOrientation.portrait, 4.905, 0, 8.5), closeTo(-30, 0.1));
+      expect(
+        roll(PhoneOrientation.portrait, -4.905, 9, 3),
+        rollDegreesFromAcceleration(
+          accelerationX: -4.905,
+          accelerationY: 9,
+          accelerationZ: 3,
+        ),
+      );
+    });
+
+    test('landscape left (top of the phone to the left): roll from y', () {
+      // Level: gravity "up" is along +x.
+      expect(
+        roll(PhoneOrientation.landscapeLeft, 9.81, 0, 0),
+        closeTo(0, 1e-9),
+      );
+      // Right edge of the screen (the phone's -y edge) down: the "up" vector leans toward +y.
+      expect(
+        roll(PhoneOrientation.landscapeLeft, 8.5, 4.905, 0),
+        closeTo(30, 0.1),
+      );
+      expect(
+        roll(PhoneOrientation.landscapeLeft, 8.5, -4.905, 0),
+        closeTo(-30, 0.1),
+      );
+    });
+
+    test('landscape right (top of the phone to the right): roll from -y', () {
+      // Level: gravity "up" is along -x.
+      expect(
+        roll(PhoneOrientation.landscapeRight, -9.81, 0, 0),
+        closeTo(0, 1e-9),
+      );
+      // Right edge of the screen (the phone's +y edge) down: the "up" vector leans toward -y.
+      expect(
+        roll(PhoneOrientation.landscapeRight, -8.5, -4.905, 0),
+        closeTo(30, 0.1),
+      );
+      expect(
+        roll(PhoneOrientation.landscapeRight, -8.5, 4.905, 0),
+        closeTo(-30, 0.1),
+      );
+    });
+
+    test('the same physical tilt gives the same sign in every orientation', () {
+      // 20 degrees, right edge of the screen down, expressed in each posture.
+      const g = 9.81;
+      final sine = g * math.sin(20 * math.pi / 180);
+      final cosine = g * math.cos(20 * math.pi / 180);
+      expect(
+        roll(PhoneOrientation.portrait, -sine, 0, cosine),
+        closeTo(20, 1e-6),
+      );
+      expect(
+        roll(PhoneOrientation.landscapeLeft, cosine, sine, 0),
+        closeTo(20, 1e-6),
+      );
+      expect(
+        roll(PhoneOrientation.landscapeRight, -cosine, -sine, 0),
+        closeTo(20, 1e-6),
+      );
+    });
+
+    test('the landscape side comes from gravity along x', () {
+      expect(
+        landscapeSideFromAccelerationX(9.5),
+        PhoneOrientation.landscapeLeft,
+      );
+      expect(
+        landscapeSideFromAccelerationX(-9.5),
+        PhoneOrientation.landscapeRight,
+      );
+      expect(landscapeSideFromAccelerationX(1), isNull);
+      expect(landscapeSideFromAccelerationX(-3.9), isNull);
+    });
+  });
+
+  group('driveVelocityFromRollDegrees', () {
+    test('dead zone, linear to full scale, sign follows the roll', () {
+      expect(driveVelocityFromRollDegrees(0, 0.2), 0);
+      expect(driveVelocityFromRollDegrees(tiltDeadZoneDegrees, 0.2), 0);
+      expect(driveVelocityFromRollDegrees(-tiltDeadZoneDegrees, 0.2), 0);
+      expect(
+        driveVelocityFromRollDegrees(tiltFullScaleDegrees, 0.2),
+        closeTo(0.2, 1e-12),
+      );
+      expect(
+        driveVelocityFromRollDegrees(-tiltFullScaleDegrees, 0.3),
+        closeTo(-0.3, 1e-12),
+      );
+      expect(driveVelocityFromRollDegrees(80, 0.1), closeTo(0.1, 1e-12));
+      expect(driveVelocityFromRollDegrees(14.5, 0.2), closeTo(0.1, 1e-12));
+    });
+
+    test(
+      'TiltController gives a drive speed and forgets everything on reset',
+      () {
+        final controller = TiltController();
+        expect(controller.driveVelocityMetersPerSecond(0.2), isNull);
+        controller.addSample(14.5, 0);
+        expect(
+          controller.driveVelocityMetersPerSecond(0.2),
+          closeTo(0.1, 1e-12),
+        );
+        controller.setLevel();
+        expect(controller.driveVelocityMetersPerSecond(0.2), 0);
+        controller.reset();
+        expect(controller.hasSample, isFalse);
+        expect(controller.zeroOffsetDegrees, 0);
+        expect(controller.levelRollDegrees, isNull);
+        controller.addSample(10, 0);
+        expect(controller.levelRollDegrees, 10);
+      },
+    );
   });
 }

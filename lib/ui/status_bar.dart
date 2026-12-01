@@ -59,10 +59,14 @@ class StatusBar extends StatelessWidget {
     super.key,
     required this.connectionState,
     required this.telemetry,
+    this.compact = false,
   });
 
   final LinkConnectionState connectionState;
   final Telemetry? telemetry;
+
+  /// Two rows (connection, mode, fault / position, speed, angle) for the landscape layout.
+  final bool compact;
 
   /// One line of fixed height; the text shrinks to fit instead of wrapping.
   Widget _cell(BuildContext context, String text, {int flex = 1}) {
@@ -95,6 +99,59 @@ class StatusBar extends StatelessWidget {
         v == null ? '—' : '${signedFixed(v, decimals)} $unit';
     final lineHeight = MediaQuery.textScalerOf(context)
         .scale(_statusFontSize * _statusLineHeightFactor);
+    if (compact) {
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: lineHeight,
+                child: Row(
+                  children: [
+                    Icon(Icons.circle, size: 10, color: connectionColor),
+                    const SizedBox(width: 4),
+                    _cell(context, connectionLabel(connectionState), flex: 4),
+                    const SizedBox(width: 6),
+                    _cell(
+                      context,
+                      'Mode: ${modeLabel(current?.mode)}',
+                      flex: 5,
+                    ),
+                    const SizedBox(width: 6),
+                    _cell(context, 'Fault: ${fault ?? '—'}', flex: 4),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              Row(
+                children: [
+                  _cell(
+                    context,
+                    'Pos ${value(current?.cartPositionMeters, 3, 'm')}',
+                    flex: 4,
+                  ),
+                  const SizedBox(width: 6),
+                  _cell(
+                    context,
+                    'Spd ${value(current?.cartVelocityMetersPerSecond, 3, 'm/s')}',
+                    flex: 5,
+                  ),
+                  const SizedBox(width: 6),
+                  _cell(
+                    context,
+                    'Ang ${value(current?.rodAngleRadians, 3, 'rad')}',
+                    flex: 4,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(

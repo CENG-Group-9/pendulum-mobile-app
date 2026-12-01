@@ -79,6 +79,13 @@ class CartPoleSimulator {
   double _centredSeconds = 0;
   // Idle jog: set_target while idle moves the cart gently with the rod hanging free.
   bool _jogActive = false;
+  // Idle direct drive: `drive` lines set a velocity; without a new line for 300 ms it ramps to 0 and holds.
+  bool _driveActive = false;
+  bool _driveHolding = false;
+  double _driveCommandedVelocityMetersPerSecond = 0;
+  double _driveRampedVelocityMetersPerSecond = 0;
+  double _lastDriveCommandSeconds = 0;
+  double _driveHoldPositionMeters = 0;
   PendulumMode _mode;
   String? _fault;
 
@@ -109,6 +116,9 @@ class CartPoleSimulator {
     PendulumMode.idle when _jogActive => _targetMeters,
     _ => _measuredCartPositionMeters,
   };
+
+  /// True while the idle driver is on, for a jog to a target or a direct drive.
+  bool get _idleDriverActive => _jogActive || _driveActive;
 
   /// Velocities reported and controlled on come from the same estimator while stabilizing.
   bool get _observerActive => _mode == PendulumMode.stabilize;
@@ -168,17 +178,38 @@ class CartPoleSimulator {
         _targetMeters = requested
             .clamp(-targetLimitMeters, targetLimitMeters)
             .toDouble();
-        if (_mode == PendulumMode.idle) _jogActive = true;
+        if (_mode == PendulumMode.idle) {
+          _jogActive = true;
+          _driveActive = false;
+        }
+        return _accept(command);
+      case CommandKind.drive:
+        if (_mode != PendulumMode.idle) return _reject(command, 'not_idle');
+        final requestedVelocity = command.velocityMetersPerSecond ?? 0;
+        if (!requestedVelocity.isFinite) return _reject(command, 'bad_value');
+        _driveCommandedVelocityMetersPerSecond = requestedVelocity
+            .clamp(-driveMaxSpeedMetersPerSecond, driveMaxSpeedMetersPerSecond)
+            .toDouble();
+        _lastDriveCommandSeconds = elapsedSeconds;
+        if (!_driveActive) {
+          _driveActive = true;
+          _driveHolding = false;
+          _driveRampedVelocityMetersPerSecond =
+              _estimatedCartVelocityMetersPerSecond;
+        }
+        _jogActive = false;
         return _accept(command);
       case CommandKind.idle:
         _mode = PendulumMode.idle;
         _jogActive = false;
+        _driveActive = false;
         _centring = false;
         _fault = null;
         return _accept(command);
       case CommandKind.emergencyStop:
         _mode = PendulumMode.emergencyStop;
         _jogActive = false;
+        _driveActive = false;
         _centring = false;
         return _accept(command);
     }
@@ -190,6 +221,7 @@ class CartPoleSimulator {
   void _beginSwingUp({required bool centring}) {
     _mode = PendulumMode.swingUp;
     _jogActive = false;
+    _driveActive = false;
     _centring = centring;
     _centredSeconds = 0;
     _catchArmed = _wrappedAngleDegreesAbsolute > swingCatchArmAngleDegrees;
@@ -259,11 +291,14 @@ class CartPoleSimulator {
     if (_observerActive) _updateObserver();
     final voltage = _slewVoltage(_limitVoltage(_commandedVoltage()));
     _appliedVoltageVolts = voltage;
-    if (_mode != PendulumMode.idle) _jogActive = false;
+    if (_mode != PendulumMode.idle) {
+      _jogActive = false;
+      _driveActive = false;
+    }
     // Driven motor: back-EMF damping; driver off: gearbox drag; emergency stop: shorted brake.
     final damping = switch (_mode) {
       PendulumMode.idle =>
-        _jogActive
+        _idleDriverActive
             ? motorBackEmfDampingNewtonSecondsPerMeter
             : idleDampingNewtonSecondsPerMeter,
       PendulumMode.fault => idleDampingNewtonSecondsPerMeter,
@@ -374,6 +409,7 @@ class CartPoleSimulator {
   double _commandedVoltage() {
     switch (_mode) {
       case PendulumMode.idle:
+        if (_driveActive) return _voltageForForce(_driveForce());
         return _jogActive
             ? _voltageForForce(_positionControlForce(_targetMeters))
             : 0;
@@ -545,6 +581,54 @@ class CartPoleSimulator {
     return _forceForAcceleration(acceleration) + frictionFeedForward;
   }
 
+  /// Direct drive in idle: follows the last `drive` velocity under the acceleration limit, fades
+  /// toward a rail end, ramps to 0 when the lines stop and then holds the position.
+  double _driveForce() {
+    final secondsSinceCommand = elapsedSeconds - _lastDriveCommandSeconds;
+    final deadManExpired =
+        secondsSinceCommand > driveDeadManTimeout.inMicroseconds / 1e6;
+    final wantedVelocity = deadManExpired
+        ? 0.0
+        : driveVelocityWithEndFade(
+            _driveCommandedVelocityMetersPerSecond,
+            _measuredCartPositionMeters,
+          );
+    const maxStep =
+        driveAccelerationLimitMetersPerSecondSquared * integrationStepSeconds;
+    final rampStep = (wantedVelocity - _driveRampedVelocityMetersPerSecond)
+        .clamp(-maxStep, maxStep)
+        .toDouble();
+    _driveRampedVelocityMetersPerSecond += rampStep;
+    if (wantedVelocity != 0) _driveHolding = false;
+    final settled =
+        wantedVelocity == 0 &&
+        _driveRampedVelocityMetersPerSecond == 0 &&
+        _estimatedCartVelocityMetersPerSecond.abs() <
+            driveHoldEngageSpeedMetersPerSecond;
+    if (settled && !_driveHolding) {
+      _driveHolding = true;
+      _driveHoldPositionMeters = _measuredCartPositionMeters;
+    }
+    if (_driveHolding) return _positionControlForce(_driveHoldPositionMeters);
+    // The ramp slope is fed forward, so the cart follows the ramp without a speed lag.
+    final acceleration =
+        (rampStep / integrationStepSeconds +
+                gentleSpeedGainPerSecond *
+                    (_driveRampedVelocityMetersPerSecond -
+                        _estimatedCartVelocityMetersPerSecond))
+            .clamp(
+              -driveControllerAccelerationLimitMetersPerSecondSquared,
+              driveControllerAccelerationLimitMetersPerSecondSquared,
+            )
+            .toDouble();
+    final frictionFeedForward =
+        cartCoulombFrictionNewtons *
+        (_driveRampedVelocityMetersPerSecond /
+                driveFrictionBlendSpeedMetersPerSecond)
+            .clamp(-1.0, 1.0);
+    return _forceForAcceleration(acceleration) + frictionFeedForward;
+  }
+
   /// Force that yields this cart acceleration given the rod's reaction.
   double _forceForAcceleration(double acceleration) {
     final angleRadians = _measuredAngleRadians;
@@ -570,7 +654,7 @@ class CartPoleSimulator {
   /// PWM ramp: the driven voltage cannot jump (12 V in 25 ms); a disabled driver drops it at once.
   double _slewVoltage(double wantedVolts) {
     final driverEnabled = switch (_mode) {
-      PendulumMode.idle => _jogActive,
+      PendulumMode.idle => _idleDriverActive,
       PendulumMode.fault || PendulumMode.emergencyStop => false,
       _ => true,
     };

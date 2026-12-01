@@ -244,4 +244,74 @@ void main() {
       expect(wrapRadians(-0.5 - 2 * math.pi), closeTo(-0.5, 1e-12));
     });
   });
+
+  group('drive command', () {
+    test('encodes velocity with 4 decimals and a newline', () {
+      expect(const Command.drive(7, -0.2).encode(), 'drive,7,-0.2000\n');
+      expect(const Command.drive(8, 0.3).encode(), 'drive,8,0.3000\n');
+      expect(const Command.drive(9, 0).encode(), 'drive,9,0.0000\n');
+      expect(const Command.drive(9, -0.0).encode(), 'drive,9,0.0000\n');
+      expect(const Command.drive(9, -0.00001).encode(), 'drive,9,0.0000\n');
+    });
+
+    test('decodes what it encodes', () {
+      for (final velocity in [-0.3, -0.1234, 0.0, 0.2, 0.3]) {
+        final decoded = Command.tryDecode(Command.drive(5, velocity).encode())!;
+        expect(decoded.kind, CommandKind.drive);
+        expect(decoded.id, 5);
+        expect(decoded.velocityMetersPerSecond, closeTo(velocity, 5e-5));
+        expect(decoded.targetCartPositionMeters, isNull);
+      }
+      expect(
+        Command.tryDecode('drive,12,-0.2500')!.velocityMetersPerSecond,
+        -0.25,
+      );
+    });
+
+    test('rejects bad drive lines', () {
+      for (final line in [
+        'drive,1',
+        'drive,1,x',
+        'drive,1,nan',
+        'drive,1,inf',
+        'drive,x,0.1',
+        'drive,1,0.1,2',
+      ]) {
+        expect(Command.tryDecode(line), isNull, reason: line);
+      }
+    });
+
+    test('a drive with a non-finite velocity is not sendable', () {
+      expect(const Command.drive(1, double.nan).hasSendableTarget, isFalse);
+      expect(
+        const Command.drive(1, double.infinity).hasSendableTarget,
+        isFalse,
+      );
+      expect(const Command.drive(1, -0.2).hasSendableTarget, isTrue);
+    });
+
+    test(
+      'speed fades to 0 over braking distance plus 10 mm before the soft limit',
+      () {
+        // Far from both ends: unchanged.
+        expect(driveVelocityWithEndFade(0.2, 0), 0.2);
+        expect(driveVelocityWithEndFade(-0.2, 0), -0.2);
+        // Halfway through the fade zone toward the right end.
+        expect(driveEndFadeDistanceMeters(0.3), closeTo(0.085, 1e-9));
+        final halfway = targetLimitMeters - driveEndFadeDistanceMeters(0.2) / 2;
+        expect(driveVelocityWithEndFade(0.2, halfway), closeTo(0.1, 1e-9));
+        expect(driveVelocityWithEndFade(-0.2, -halfway), closeTo(-0.1, 1e-9));
+        // At and beyond the soft limit: 0 toward the end, free away from it.
+        expect(driveVelocityWithEndFade(0.2, 0.378), 0);
+        expect(driveVelocityWithEndFade(0.2, 0.4), 0);
+        expect(driveVelocityWithEndFade(-0.2, 0.4), -0.2);
+        expect(driveVelocityWithEndFade(-0.2, -0.378), 0);
+        expect(driveVelocityWithEndFade(0.2, -0.4), 0.2);
+        // Clamped to the drive range.
+        expect(driveVelocityWithEndFade(1, 0), driveMaxSpeedMetersPerSecond);
+        expect(driveVelocityWithEndFade(-1, 0), -driveMaxSpeedMetersPerSecond);
+        expect(driveVelocityWithEndFade(0, 0.37), 0);
+      },
+    );
+  });
 }

@@ -4,10 +4,12 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pendulum_mobile_app/app/command_feedback.dart';
 import 'package:pendulum_mobile_app/app/pendulum_session.dart';
 import 'package:pendulum_mobile_app/control/target_logic.dart';
 import 'package:pendulum_mobile_app/link/pendulum_link.dart';
 import 'package:pendulum_mobile_app/protocol/protocol.dart';
+import 'package:pendulum_mobile_app/ui/command_status_line.dart';
 import 'package:pendulum_mobile_app/ui/control_panel.dart';
 import 'package:pendulum_mobile_app/ui/home_page.dart';
 import 'package:pendulum_mobile_app/ui/tilt_card.dart';
@@ -230,6 +232,80 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
       expect(session.holdDirection, HoldDirection.none);
       expect(_buttonWidget(tester, 'Left').isActive, isFalse);
+
+      await _closeHome(tester, session);
+    });
+  });
+
+  group('direct drive buttons', () {
+    testWidgets(
+      'Left in idle drives the belt while held and stops on release',
+      (tester) async {
+        final (session, link) = await _openHome(
+          tester,
+          mode: PendulumMode.idle,
+        );
+        final gesture = await tester.startGesture(
+          tester.getCenter(_button('Left')),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(session.holdDirection, HoldDirection.left);
+        final drives = link.sent.where((c) => c.kind == CommandKind.drive);
+        expect(drives, isNotEmpty);
+        expect(drives.every((c) => c.velocityMetersPerSecond == -0.2), isTrue);
+        expect(link.setTargets, isEmpty);
+
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(session.holdDirection, HoldDirection.none);
+        expect(link.sent.last.kind, CommandKind.drive);
+        expect(link.sent.last.velocityMetersPerSecond, 0);
+
+        await _closeHome(tester, session);
+      },
+    );
+
+    testWidgets('the speed selector picks 0.1 / 0.2 / 0.3 m/s in idle only', (
+      tester,
+    ) async {
+      final (session, link) = await _openHome(tester, mode: PendulumMode.idle);
+      final selector = find.byKey(const ValueKey('drive-speed'));
+      expect(selector, findsOneWidget);
+      for (final label in ['0.1', '0.2', '0.3']) {
+        expect(
+          find.descendant(of: selector, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
+      expect(session.driveSpeedMetersPerSecond, 0.2);
+      await tester.tap(
+        find.descendant(of: selector, matching: find.text('0.3')),
+      );
+      await tester.pump();
+      expect(session.driveSpeedMetersPerSecond, 0.3);
+
+      final gesture = await tester.startGesture(
+        tester.getCenter(_button('Right')),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        link.sent
+            .where((c) => c.kind == CommandKind.drive)
+            .first
+            .velocityMetersPerSecond,
+        0.3,
+      );
+      await gesture.up();
+      await tester.pump();
+
+      // While balancing the selector stays visible but is not usable.
+      link.emitTelemetry(PendulumMode.stabilize);
+      await tester.pump();
+      await tester.tap(
+        find.descendant(of: selector, matching: find.text('0.1')),
+      );
+      await tester.pump();
+      expect(session.driveSpeedMetersPerSecond, 0.3);
 
       await _closeHome(tester, session);
     });
@@ -575,8 +651,9 @@ void main() {
         'EMERGENCY STOP',
       ]) {
         final rect = tester.getRect(_button(label));
-        expect(rect.height, greaterThanOrEqualTo(48), reason: label);
-        expect(rect.width, greaterThanOrEqualTo(48), reason: label);
+        // A hair of float noise from fractional offsets is not a smaller button.
+        expect(rect.height, greaterThanOrEqualTo(47.99), reason: label);
+        expect(rect.width, greaterThanOrEqualTo(47.99), reason: label);
         expect(rect.bottom, lessThanOrEqualTo(812), reason: label);
         expect(rect.top, greaterThanOrEqualTo(0), reason: label);
       }
@@ -588,6 +665,84 @@ void main() {
       expect(tester.getSize(find.byType(TwinView)).height, greaterThan(100));
 
       await _closeHome(tester, session);
+    });
+  });
+
+  group('status line while driving', () {
+    Future<void> show(
+      WidgetTester tester, {
+      CommandFeedback? feedback,
+      double? driving,
+      bool stopped = false,
+      bool compact = false,
+    }) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommandStatusLine(
+            feedback: feedback,
+            drivingVelocityMetersPerSecond: driving,
+            driveJustStopped: stopped,
+            compact: compact,
+          ),
+        ),
+      ),
+    );
+
+    testWidgets('shows the drive and keeps the height fixed', (tester) async {
+      await show(tester);
+      expect(find.text('No command sent yet'), findsOneWidget);
+      final height = tester
+          .getSize(find.byKey(const ValueKey('command-status-line')))
+          .height;
+
+      await show(tester, driving: -0.2);
+      expect(find.text('Driving left 0.20 m/s'), findsOneWidget);
+      await show(tester, driving: 0.1);
+      expect(find.text('Driving right 0.10 m/s'), findsOneWidget);
+      await show(tester, stopped: true);
+      expect(find.text('Drive stopped'), findsOneWidget);
+      for (final feedback in [
+        null,
+        const CommandFeedback(
+          label: 'Stop',
+          status: CommandFeedbackStatus.accepted,
+        ),
+      ]) {
+        await show(tester, feedback: feedback, driving: 0.3);
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey('command-status-line')))
+              .height,
+          height,
+        );
+      }
+
+      // A blocked message wins over the drive text.
+      await show(
+        tester,
+        feedback: const CommandFeedback(
+          label: 'Tilt control',
+          status: CommandFeedbackStatus.blocked,
+          message: 'Tilt released: telemetry stale',
+        ),
+        driving: 0.2,
+      );
+      expect(find.text('Tilt released: telemetry stale'), findsOneWidget);
+
+      // Compact: one line, also fixed.
+      await show(tester, compact: true);
+      final compactHeight = tester
+          .getSize(find.byKey(const ValueKey('command-status-line')))
+          .height;
+      expect(compactHeight, lessThan(height));
+      await show(tester, compact: true, driving: -0.3);
+      expect(find.text('Driving left 0.30 m/s'), findsOneWidget);
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey('command-status-line')))
+            .height,
+        compactHeight,
+      );
     });
   });
 }

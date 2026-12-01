@@ -19,6 +19,13 @@ const double tiltDeadZoneDegrees = 4;
 const double tiltFullScaleDegrees = 25;
 const double tiltSmoothingTimeConstantSeconds = 0.15;
 
+/// Speeds the user can pick for the direct drive in idle.
+const List<double> driveSpeedChoicesMetersPerSecond = [0.1, 0.2, 0.3];
+const double driveDefaultSpeedMetersPerSecond = 0.2;
+
+/// How the phone is held: upright, or sideways with the top of the phone to the left or right.
+enum PhoneOrientation { portrait, landscapeLeft, landscapeRight }
+
 double clampTarget(double targetMeters) =>
     targetMeters.clamp(-targetLimitMeters, targetLimitMeters).toDouble();
 
@@ -67,6 +74,67 @@ double rollDegreesFromAcceleration({
     accelerationY * accelerationY + accelerationZ * accelerationZ,
   );
   return math.atan2(-accelerationX, horizontalMagnitude) * 180 / math.pi;
+}
+
+/// Phone roll in degrees for the way the phone is held; positive when the right edge of the screen
+/// is lower, which asks the cart to go right. In landscape it is the steering-wheel rotation in the
+/// screen plane. Accelerometer axes: x to the right of a portrait phone, y up, z out of the screen.
+double rollDegreesForOrientation({
+  required double accelerationX,
+  required double accelerationY,
+  required double accelerationZ,
+  required PhoneOrientation orientation,
+}) {
+  switch (orientation) {
+    case PhoneOrientation.portrait:
+      return rollDegreesFromAcceleration(
+        accelerationX: accelerationX,
+        accelerationY: accelerationY,
+        accelerationZ: accelerationZ,
+      );
+    case PhoneOrientation.landscapeLeft:
+      // Top of the phone to the left: the screen's right edge is the phone's -y edge.
+      return rollDegreesFromAcceleration(
+        accelerationX: -accelerationY,
+        accelerationY: accelerationX,
+        accelerationZ: accelerationZ,
+      );
+    case PhoneOrientation.landscapeRight:
+      // Top of the phone to the right: the screen's right edge is the phone's +y edge.
+      return rollDegreesFromAcceleration(
+        accelerationX: accelerationY,
+        accelerationY: accelerationX,
+        accelerationZ: accelerationZ,
+      );
+  }
+}
+
+/// Which landscape side the phone is on, from gravity along the phone's x axis (it points up
+/// when the top of the phone is to the left); null while the phone is too flat to tell.
+PhoneOrientation? landscapeSideFromAccelerationX(double accelerationX) {
+  const minimumGravityAlongXMetersPerSecondSquared = 4.0;
+  if (accelerationX >= minimumGravityAlongXMetersPerSecondSquared) {
+    return PhoneOrientation.landscapeLeft;
+  }
+  if (accelerationX <= -minimumGravityAlongXMetersPerSecondSquared) {
+    return PhoneOrientation.landscapeRight;
+  }
+  return null;
+}
+
+/// Maps roll to a drive speed in idle: dead zone around level, linear up to full scale at
+/// [fullScaleSpeedMetersPerSecond]; the sign follows the roll, like the target mapping.
+double driveVelocityFromRollDegrees(
+  double rollDegrees,
+  double fullScaleSpeedMetersPerSecond,
+) {
+  final magnitude = rollDegrees.abs();
+  if (magnitude <= tiltDeadZoneDegrees) return 0;
+  final fraction =
+      ((magnitude - tiltDeadZoneDegrees) /
+              (tiltFullScaleDegrees - tiltDeadZoneDegrees))
+          .clamp(0.0, 1.0);
+  return fraction * fullScaleSpeedMetersPerSecond * rollDegrees.sign;
 }
 
 /// Maps roll to a target: dead zone around level, linear up to full scale, clamped to +-[targetLimitMeters].
@@ -126,6 +194,20 @@ class TiltController {
 
   /// Drops the filter history and takes [rollDegrees] as the smoothed value.
   void resetFilter(double rollDegrees) => _smoothedRollDegrees = rollDegrees;
+
+  /// Drive speed for the current roll in idle, or null before the first sample.
+  double? driveVelocityMetersPerSecond(double fullScaleSpeedMetersPerSecond) {
+    final roll = levelRollDegrees;
+    return roll == null
+        ? null
+        : driveVelocityFromRollDegrees(roll, fullScaleSpeedMetersPerSecond);
+  }
+
+  /// Forgets the samples and the "set level" zero, for example after the phone is rotated.
+  void reset() {
+    _smoothedRollDegrees = null;
+    _zeroOffsetDegrees = 0;
+  }
 
   /// Takes the current smoothed roll as level; false when there is no sample yet.
   bool setLevel() {

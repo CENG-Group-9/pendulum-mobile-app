@@ -14,9 +14,13 @@ class ControlPanel extends StatelessWidget {
     super.key,
     required this.session,
     this.includeEmergencyStop = true,
+    this.compact = false,
   });
 
   final PendulumSession session;
+
+  /// Shorter button rows (44 px) and a tighter selector, for the landscape layout.
+  final bool compact;
 
   /// False when the page shows [EmergencyStopButton] itself, pinned outside a scroll area.
   final bool includeEmergencyStop;
@@ -24,20 +28,24 @@ class ControlPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mode = session.isLinkConnected ? session.telemetry?.mode : null;
+    final gap = compact ? 3.0 : 8.0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        DriveSpeedSelector(session: session),
+        const SizedBox(height: 4),
         Row(
           children: [
             Expanded(
               child: _holdButton('Left', Icons.arrow_back, HoldDirection.left),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             Expanded(
               child: ControlButton(
                 label: 'Center',
                 style: ControlButtonStyle.tonal,
                 fontSize: 18,
+                height: _buttonHeight,
                 blockedReason: session.blockedReason(
                   ControlAction.centerTarget,
                 ),
@@ -46,7 +54,7 @@ class ControlPanel extends StatelessWidget {
                 onPressed: session.centerTarget,
               ),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             Expanded(
               child: _holdButton(
                 'Right',
@@ -56,12 +64,13 @@ class ControlPanel extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: gap),
         Row(
           children: [
             Expanded(
               child: ControlButton(
                 label: 'Hold upright',
+                height: _buttonHeight,
                 isActive: session.isHoldingUpright,
                 blockedReason: session.blockedReason(ControlAction.holdUpright),
                 onBlockedTap: (reason) =>
@@ -69,10 +78,11 @@ class ControlPanel extends StatelessWidget {
                 onPressed: session.holdUpright,
               ),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             Expanded(
               child: ControlButton(
                 label: 'Swing-up',
+                height: _buttonHeight,
                 isActive: mode == PendulumMode.swingUp,
                 blockedReason: session.blockedReason(ControlAction.swingUp),
                 onBlockedTap: (reason) =>
@@ -80,10 +90,11 @@ class ControlPanel extends StatelessWidget {
                 onPressed: session.swingUp,
               ),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             Expanded(
               child: ControlButton(
                 label: 'Stop',
+                height: _buttonHeight,
                 style: ControlButtonStyle.outlined,
                 blockedReason: session.blockedReason(ControlAction.stop),
                 onBlockedTap: (reason) => session.reportBlocked('Stop', reason),
@@ -93,12 +104,14 @@ class ControlPanel extends StatelessWidget {
           ],
         ),
         if (includeEmergencyStop) ...[
-          const SizedBox(height: 8),
+          SizedBox(height: gap),
           EmergencyStopButton(session: session),
         ],
       ],
     );
   }
+
+  double get _buttonHeight => compact ? 44 : 48;
 
   Widget _holdButton(String label, IconData icon, HoldDirection direction) {
     return ControlButton(
@@ -106,6 +119,7 @@ class ControlPanel extends StatelessWidget {
       icon: icon,
       style: ControlButtonStyle.tonal,
       fontSize: 18,
+      height: _buttonHeight,
       isActive: session.holdDirection == direction,
       blockedReason: session.blockedReason(ControlAction.holdMove),
       onBlockedTap: (reason) => session.reportBlocked(label, reason),
@@ -115,18 +129,71 @@ class ControlPanel extends StatelessWidget {
   }
 }
 
-/// The big red button; never blocked.
-class EmergencyStopButton extends StatelessWidget {
-  const EmergencyStopButton({super.key, required this.session});
+/// Speed of the direct drive in idle (Left / Right and full tilt); always shown so the layout
+/// does not jump when the mode changes, and only usable while the belt is driven directly.
+class DriveSpeedSelector extends StatelessWidget {
+  const DriveSpeedSelector({super.key, required this.session});
 
   final PendulumSession session;
+
+  @override
+  Widget build(BuildContext context) {
+    final isEnabled = session.usesDirectDrive;
+    return Row(
+      children: [
+        const Flexible(
+          child: Text(
+            'Speed (m/s)',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: SegmentedButton<double>(
+              key: const ValueKey('drive-speed'),
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              segments: [
+                for (final speed in driveSpeedChoicesMetersPerSecond)
+                  ButtonSegment(
+                    value: speed,
+                    label: Text(speed.toStringAsFixed(1)),
+                  ),
+              ],
+              selected: {session.driveSpeedMetersPerSecond},
+              onSelectionChanged: isEnabled
+                  ? (selection) => session.setDriveSpeed(selection.first)
+                  : null,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The big red button; never blocked.
+class EmergencyStopButton extends StatelessWidget {
+  const EmergencyStopButton({
+    super.key,
+    required this.session,
+    this.height = 64,
+  });
+
+  final PendulumSession session;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     return ControlButton(
       label: emergencyStopLabel,
       style: ControlButtonStyle.danger,
-      height: 64,
+      height: height,
       heavyHaptic: true,
       onPressed: session.emergencyStop,
     );

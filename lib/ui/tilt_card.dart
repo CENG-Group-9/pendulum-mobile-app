@@ -10,9 +10,12 @@ const String tiltUnavailableText =
 
 /// Main control: switch, "Set level" button and a live bar of phone roll and the target it maps to.
 class TiltCard extends StatelessWidget {
-  const TiltCard({super.key, required this.session});
+  const TiltCard({super.key, required this.session, this.compact = false});
 
   final PendulumSession session;
+
+  /// One row (switch, Set level, short text) for the landscape layout.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -21,16 +24,84 @@ class TiltCard extends StatelessWidget {
     final isAvailable = status == TiltSensorStatus.available;
     final isOn = session.tiltEnabled;
     final rollDegrees = session.tiltRollDegrees;
+    // In idle the roll sets a drive speed, otherwise a target position.
+    final isDrive = session.usesDirectDrive;
     final targetMeters = session.tiltTargetMeters;
+    final driveVelocity = session.tiltDriveVelocityMetersPerSecond;
+    final outputValue = isDrive ? driveVelocity : targetMeters;
+    final outputFraction = isDrive
+        ? (driveVelocity == null
+              ? null
+              : driveVelocity / session.driveSpeedMetersPerSecond)
+        : (targetMeters == null ? null : targetMeters / targetLimitMeters);
 
     final String detailText;
     if (status == TiltSensorStatus.unavailable) {
       detailText = tiltUnavailableText;
-    } else if (!isAvailable || rollDegrees == null || targetMeters == null) {
+    } else if (!isAvailable || rollDegrees == null || outputValue == null) {
       detailText = 'Checking tilt sensor...';
+    } else if (isDrive) {
+      detailText =
+          'Roll ${_signed(rollDegrees, 1)}°  →  Speed ${_signed(outputValue, 2)} m/s';
     } else {
       detailText =
-          'Roll ${_signed(rollDegrees, 1)}°  →  Target ${_signed(targetMeters, 3)} m';
+          'Roll ${_signed(rollDegrees, 1)}°  →  Target ${_signed(outputValue, 3)} m';
+    }
+
+    if (compact) {
+      return Container(
+        key: const ValueKey('tilt-card'),
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+        decoration: BoxDecoration(
+          color: isOn
+              ? colors.primaryContainer
+              : colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+          border: isOn ? Border.all(color: colors.primary, width: 2) : null,
+        ),
+        child: Row(
+          children: [
+            Switch(
+              key: const ValueKey('tilt-switch'),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              value: isOn,
+              onChanged: isAvailable ? session.setTiltControl : null,
+            ),
+            const SizedBox(width: 4),
+            SizedBox(
+              width: 92,
+              child: ControlButton(
+                label: 'Set level',
+                style: ControlButtonStyle.tonal,
+                fontSize: 14,
+                height: 34,
+                blockedReason: session.blockedReason(ControlAction.setLevel),
+                onBlockedTap: (reason) =>
+                    session.reportBlocked('Set level', reason),
+                onPressed: session.setLevel,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  detailText,
+                  key: const ValueKey('tilt-detail'),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    color: isAvailable ? colors.onSurface : colors.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
     }
 
     return Container(
@@ -85,7 +156,7 @@ class TiltCard extends StatelessWidget {
                   key: const ValueKey('tilt-bar'),
                   painter: TiltBarPainter(
                     rollDegrees: rollDegrees,
-                    targetMeters: targetMeters,
+                    targetFraction: outputFraction,
                     isActive: isOn,
                     trackColor: colors.outlineVariant,
                     deadZoneColor: colors.outline.withValues(alpha: 0.35),
@@ -119,7 +190,7 @@ String _signed(double value, int digits) =>
 class TiltBarPainter extends CustomPainter {
   TiltBarPainter({
     required this.rollDegrees,
-    required this.targetMeters,
+    required this.targetFraction,
     required this.isActive,
     required this.trackColor,
     required this.deadZoneColor,
@@ -128,7 +199,9 @@ class TiltBarPainter extends CustomPainter {
   });
 
   final double? rollDegrees;
-  final double? targetMeters;
+
+  /// Position of the output marker on its track, -1 (full left) to 1 (full right).
+  final double? targetFraction;
   final bool isActive;
   final Color trackColor;
   final Color deadZoneColor;
@@ -190,9 +263,9 @@ class TiltBarPainter extends CustomPainter {
           ..color = isActive ? rollColor : rollColor.withValues(alpha: 0.5),
       );
     }
-    final target = targetMeters;
+    final target = targetFraction;
     if (target != null) {
-      final fraction = (target / targetLimitMeters).clamp(-1.0, 1.0);
+      final fraction = target.clamp(-1.0, 1.0);
       canvas.drawCircle(
         Offset(xFromFraction(fraction), targetRowY),
         markerRadius,
@@ -205,7 +278,7 @@ class TiltBarPainter extends CustomPainter {
   @override
   bool shouldRepaint(TiltBarPainter oldDelegate) =>
       oldDelegate.rollDegrees != rollDegrees ||
-      oldDelegate.targetMeters != targetMeters ||
+      oldDelegate.targetFraction != targetFraction ||
       oldDelegate.isActive != isActive ||
       oldDelegate.trackColor != trackColor ||
       oldDelegate.deadZoneColor != deadZoneColor ||

@@ -2,6 +2,7 @@ enum CommandKind {
   swingUp('swing_up'),
   holdUpright('hold_upright'),
   setTarget('set_target'),
+  drive('drive'),
   idle('idle'),
   emergencyStop('emergency_stop');
 
@@ -17,26 +18,43 @@ enum CommandKind {
   }
 }
 
-/// Phone to device command. `set_target` is the only one with an extra field.
+/// Phone to device command. `set_target` and `drive` are the only ones with an extra field.
 class Command {
-  const Command._(this.id, this.kind, this.targetCartPositionMeters);
+  const Command._(
+    this.id,
+    this.kind, {
+    this.targetCartPositionMeters,
+    this.velocityMetersPerSecond,
+  });
 
-  const Command.swingUp(int id) : this._(id, CommandKind.swingUp, null);
-  const Command.holdUpright(int id) : this._(id, CommandKind.holdUpright, null);
-  const Command.idle(int id) : this._(id, CommandKind.idle, null);
-  const Command.emergencyStop(int id)
-    : this._(id, CommandKind.emergencyStop, null);
+  const Command.swingUp(int id) : this._(id, CommandKind.swingUp);
+  const Command.holdUpright(int id) : this._(id, CommandKind.holdUpright);
+  const Command.idle(int id) : this._(id, CommandKind.idle);
+  const Command.emergencyStop(int id) : this._(id, CommandKind.emergencyStop);
   const Command.setTarget(int id, double targetCartPositionMeters)
-    : this._(id, CommandKind.setTarget, targetCartPositionMeters);
+    : this._(
+        id,
+        CommandKind.setTarget,
+        targetCartPositionMeters: targetCartPositionMeters,
+      );
+  const Command.drive(int id, double velocityMetersPerSecond)
+    : this._(
+        id,
+        CommandKind.drive,
+        velocityMetersPerSecond: velocityMetersPerSecond,
+      );
 
   final int id;
   final CommandKind kind;
   final double? targetCartPositionMeters;
+  final double? velocityMetersPerSecond;
 
-  /// False for a `set_target` with a NaN or infinite target: such a command is never sent.
-  bool get hasSendableTarget =>
-      kind != CommandKind.setTarget ||
-      (targetCartPositionMeters?.isFinite ?? false);
+  /// False for a `set_target` or `drive` with a NaN or infinite value: such a command is never sent.
+  bool get hasSendableTarget => switch (kind) {
+    CommandKind.setTarget => targetCartPositionMeters?.isFinite ?? false,
+    CommandKind.drive => velocityMetersPerSecond?.isFinite ?? false,
+    _ => true,
+  };
 
   /// Parses a command line (used in tests); null if invalid.
   static Command? tryDecode(String text) {
@@ -51,17 +69,26 @@ class Command {
       if (target == null || !target.isFinite) return null;
       return Command.setTarget(id, target);
     }
-    return fields.length == 2 ? Command._(id, kind, null) : null;
+    if (kind == CommandKind.drive) {
+      if (fields.length != 3) return null;
+      final velocity = double.tryParse(fields[2]);
+      if (velocity == null || !velocity.isFinite) return null;
+      return Command.drive(id, velocity);
+    }
+    return fields.length == 2 ? Command._(id, kind) : null;
   }
 
-  /// One text line: `set_target,<id>,<meters, 4 decimals>` or `<command>,<id>`, ending with a newline.
+  /// One text line: `set_target,<id>,<meters, 4 decimals>`, `drive,<id>,<meters per second, 4 decimals>`
+  /// or `<command>,<id>`, ending with a newline.
   String encode() {
-    final target = targetCartPositionMeters;
-    if (kind != CommandKind.setTarget || target == null) {
-      return '${kind.wireName},$id\n';
-    }
-    final meters = target.toStringAsFixed(4);
-    return 'set_target,$id,${meters == '-0.0000' ? '0.0000' : meters}\n';
+    final value = switch (kind) {
+      CommandKind.setTarget => targetCartPositionMeters,
+      CommandKind.drive => velocityMetersPerSecond,
+      _ => null,
+    };
+    if (value == null) return '${kind.wireName},$id\n';
+    final text = value.toStringAsFixed(4);
+    return '${kind.wireName},$id,${text == '-0.0000' ? '0.0000' : text}\n';
   }
 
   @override

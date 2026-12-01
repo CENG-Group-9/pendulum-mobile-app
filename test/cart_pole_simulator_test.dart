@@ -896,6 +896,292 @@ void main() {
     });
   });
 
+  group('idle direct drive', () {
+    // Sends a `drive` line every 40 ms (above the 300 ms dead-man rate) for [seconds].
+    int driveFor(
+      CartPoleSimulator simulator,
+      double velocity,
+      double seconds, {
+      int firstId = 1,
+      void Function(Telemetry telemetry)? onStep,
+    }) {
+      var id = firstId;
+      final tickCount = (seconds / _stepSeconds).round();
+      for (var tick = 0; tick < tickCount; tick++) {
+        if (tick % 2 == 0) {
+          simulator.handleCommand(Command.drive(id++, velocity));
+        }
+        simulator.step(_stepSeconds);
+        onStep?.call(simulator.telemetry);
+      }
+      return id;
+    }
+
+    double swingDegrees(Telemetry telemetry) =>
+        180 - _degrees(telemetry.rodAngleRadians).abs();
+
+    test('reaches the speed under the acceleration limit', () {
+      final simulator = CartPoleSimulator();
+      final speedAfter = <double, double>{};
+      var seconds = 0.0;
+      var maxSwingDegrees = 0.0;
+      // 1.2 s at up to 0.3 m/s from the middle ends before the end-fade zone starts.
+      driveFor(
+        simulator,
+        0.3,
+        1.2,
+        onStep: (telemetry) {
+          seconds += _stepSeconds;
+          maxSwingDegrees = math.max(maxSwingDegrees, swingDegrees(telemetry));
+          for (final mark in [0.25, 0.5, 1.0]) {
+            if ((seconds - mark).abs() < _stepSeconds / 2) {
+              speedAfter[mark] = telemetry.cartVelocityMetersPerSecond;
+            }
+          }
+        },
+      );
+      // ignore: avoid_print
+      print(
+        'MEASURED drive 0.3: speed at 0.25 s ${speedAfter[0.25]}, 0.5 s '
+        '${speedAfter[0.5]}, 1.0 s ${speedAfter[1.0]}; rod swing $maxSwingDegrees deg',
+      );
+      // 0.6 m/s^2 gives 0.15 m/s after 0.25 s and 0.3 m/s after 0.5 s at the earliest.
+      expect(speedAfter[0.25]!, inInclusiveRange(0.03, 0.2));
+      expect(speedAfter[0.5]!, lessThan(0.33));
+      expect(speedAfter[1.0]!, closeTo(0.3, 0.03));
+      expect(simulator.mode, PendulumMode.idle);
+      expect(maxSwingDegrees, lessThan(15));
+    });
+
+    test('a velocity above 0.3 m/s is clamped to 0.3', () {
+      final simulator = CartPoleSimulator();
+      var maxSpeed = 0.0;
+      driveFor(
+        simulator,
+        1.0,
+        1.0,
+        onStep: (telemetry) => maxSpeed = math.max(
+          maxSpeed,
+          telemetry.cartVelocityMetersPerSecond,
+        ),
+      );
+      expect(maxSpeed, lessThan(0.33));
+      expect(
+        simulator.telemetry.cartVelocityMetersPerSecond,
+        closeTo(0.3, 0.03),
+      );
+    });
+
+    test('drives to the left with a negative velocity', () {
+      final simulator = CartPoleSimulator();
+      driveFor(simulator, -0.2, 1.5);
+      expect(
+        simulator.telemetry.cartVelocityMetersPerSecond,
+        closeTo(-0.2, 0.03),
+      );
+      expect(simulator.telemetry.cartPositionMeters, lessThan(-0.2));
+    });
+
+    test('drive 0 stops the cart and the motor holds it there', () {
+      final simulator = CartPoleSimulator();
+      var id = driveFor(simulator, 0.3, 1.0);
+      var maxSwingDegrees = 0.0;
+      id = driveFor(
+        simulator,
+        0,
+        2,
+        firstId: id,
+        onStep: (telemetry) => maxSwingDegrees = math.max(
+          maxSwingDegrees,
+          swingDegrees(telemetry),
+        ),
+      );
+      expect(
+        simulator.telemetry.cartVelocityMetersPerSecond.abs(),
+        lessThan(0.02),
+      );
+      final stopped = simulator.telemetry.cartPositionMeters;
+      // Even without any more lines the cart stays where it stopped (held, not coasting).
+      _run(simulator, 2);
+      expect(simulator.telemetry.cartPositionMeters, closeTo(stopped, 0.003));
+      expect(simulator.mode, PendulumMode.idle);
+      expect(maxSwingDegrees, lessThan(15));
+    });
+
+    test('without a new drive line for 300 ms it ramps to 0 and holds', () {
+      final simulator = CartPoleSimulator();
+      driveFor(simulator, 0.2, 1.5);
+      expect(
+        simulator.telemetry.cartVelocityMetersPerSecond,
+        closeTo(0.2, 0.03),
+      );
+      // 150 ms after the last line the dead-man time has not run out: still moving.
+      _run(simulator, 0.12);
+      expect(
+        simulator.telemetry.cartVelocityMetersPerSecond,
+        greaterThan(0.12),
+      );
+      var maxSwingDegrees = 0.0;
+      _run(
+        simulator,
+        1.5,
+        onStep: (telemetry) => maxSwingDegrees = math.max(
+          maxSwingDegrees,
+          swingDegrees(telemetry),
+        ),
+      );
+      expect(
+        simulator.telemetry.cartVelocityMetersPerSecond.abs(),
+        lessThan(0.02),
+      );
+      final stopped = simulator.telemetry.cartPositionMeters;
+      _run(simulator, 2);
+      expect(simulator.telemetry.cartPositionMeters, closeTo(stopped, 0.003));
+      expect(maxSwingDegrees, lessThan(15));
+    });
+
+    test('the end fade keeps the cart off the limit switch at 0.3 m/s', () {
+      for (final direction in [1.0, -1.0]) {
+        final simulator = CartPoleSimulator(
+          initialCartPositionMeters: direction * 0.2,
+        );
+        var farthestMeters = 0.0;
+        var sawFault = false;
+        driveFor(
+          simulator,
+          direction * 0.3,
+          6,
+          onStep: (telemetry) {
+            farthestMeters = math.max(
+              farthestMeters,
+              telemetry.cartPositionMeters.abs(),
+            );
+            if (telemetry.mode != PendulumMode.idle) sawFault = true;
+          },
+        );
+        // ignore: avoid_print
+        print('MEASURED end fade at 0.3 m/s: farthest $farthestMeters m');
+        expect(sawFault, isFalse);
+        expect(simulator.fault, isNull);
+        expect(farthestMeters, lessThan(limitSwitchPositionMeters - 0.01));
+        // It does get close to the soft limit, it is not stopped early.
+        expect(farthestMeters, greaterThan(targetLimitMeters - 0.03));
+        expect(
+          simulator.telemetry.cartVelocityMetersPerSecond.abs(),
+          lessThan(0.02),
+        );
+      }
+    });
+
+    test('at 0.1, 0.2 and 0.3 m/s the cart stops within the soft limit', () {
+      for (final speed in [0.1, 0.2, 0.3]) {
+        for (final direction in [1.0, -1.0]) {
+          final simulator = CartPoleSimulator(
+            initialCartPositionMeters: direction * 0.1,
+          );
+          var farthestMeters = 0.0;
+          var sawFault = false;
+          driveFor(
+            simulator,
+            direction * speed,
+            8,
+            onStep: (telemetry) {
+              farthestMeters = math.max(
+                farthestMeters,
+                telemetry.cartPositionMeters.abs(),
+              );
+              if (telemetry.mode != PendulumMode.idle) sawFault = true;
+            },
+          );
+          // ignore: avoid_print
+          print('MEASURED end stop at $speed m/s: farthest $farthestMeters m');
+          final reason = 'speed $speed direction $direction';
+          expect(sawFault, isFalse, reason: reason);
+          expect(simulator.fault, isNull, reason: reason);
+          expect(
+            farthestMeters,
+            lessThanOrEqualTo(targetLimitMeters + 1e-9),
+            reason: reason,
+          );
+          expect(
+            simulator.telemetry.cartVelocityMetersPerSecond.abs(),
+            lessThan(0.02),
+            reason: reason,
+          );
+        }
+      }
+    });
+
+    test('drive is rejected in stabilize, swing_up, fault and e-stop', () {
+      final stabilize = CartPoleSimulator(
+        initialRodAngleRadians: 0.01,
+        initialMode: PendulumMode.stabilize,
+      );
+      final ack = stabilize.handleCommand(const Command.drive(1, 0.2));
+      expect(ack.accepted, isFalse);
+      expect(ack.reason, 'not_idle');
+      _run(stabilize, 1);
+      expect(stabilize.mode, PendulumMode.stabilize);
+      expect(
+        stabilize.telemetry.cartVelocityMetersPerSecond.abs(),
+        lessThan(0.05),
+      );
+
+      final swingUp = CartPoleSimulator();
+      swingUp.handleCommand(const Command.swingUp(1));
+      expect(
+        swingUp.handleCommand(const Command.drive(2, 0.2)).accepted,
+        isFalse,
+      );
+
+      final fault = CartPoleSimulator(initialMode: PendulumMode.fault);
+      expect(
+        fault.handleCommand(const Command.drive(1, 0.2)).accepted,
+        isFalse,
+      );
+
+      final emergencyStop = CartPoleSimulator();
+      emergencyStop.handleCommand(const Command.emergencyStop(1));
+      expect(
+        emergencyStop.handleCommand(const Command.drive(2, 0.2)).accepted,
+        isFalse,
+      );
+      _run(emergencyStop, 1);
+      expect(emergencyStop.mode, PendulumMode.emergencyStop);
+    });
+
+    test('drive is accepted in idle and idle releases the motor', () {
+      final simulator = CartPoleSimulator();
+      expect(
+        simulator.handleCommand(const Command.drive(1, 0.2)).accepted,
+        isTrue,
+      );
+      driveFor(simulator, 0.2, 1, firstId: 2);
+      simulator.handleCommand(const Command.idle(99));
+      _run(simulator, 3);
+      final settled = simulator.telemetry.cartPositionMeters;
+      _run(simulator, 2);
+      expect(simulator.telemetry.cartPositionMeters, closeTo(settled, 0.002));
+      // The driver is off: no more lines and no holding torque; a late drive line works again.
+      expect(
+        simulator.handleCommand(const Command.drive(100, 0.1)).accepted,
+        isTrue,
+      );
+    });
+
+    test('hold_upright from a driven idle cart ends the drive', () {
+      final simulator = CartPoleSimulator(initialRodAngleRadians: _radians(5));
+      simulator.handleCommand(const Command.drive(1, 0.2));
+      _run(simulator, 0.2);
+      simulator.handleCommand(const Command.holdUpright(2));
+      expect(simulator.mode, PendulumMode.stabilize);
+      expect(
+        simulator.handleCommand(const Command.drive(3, 0.2)).accepted,
+        isFalse,
+      );
+    });
+  });
+
   group('modes and acks', () {
     test(
       'hold_upright from hanging starts swing-up, near upright stabilizes',

@@ -62,6 +62,10 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   static const Duration blockedMessageDuration = Duration(seconds: 4);
   static const Duration sensorDetectionTimeout = Duration(seconds: 1);
   static const Duration sensorStallAfter = Duration(milliseconds: 400);
+  static const double maxPlausibleRollDegrees = 70;
+  static const Duration landscapeFlipConfirmAfter = Duration(milliseconds: 300);
+  static const Duration driveSuppressionAfterModeSwitch = Duration(seconds: 1);
+  static const Duration driveStoppedMessageDuration = Duration(seconds: 3);
 
   final LinkFactory linkFactory;
   final bool useAccelerometer;
@@ -103,6 +107,23 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _lastTickAt;
   bool _wasStabilizing = false;
   bool _wasMovable = false;
+  bool _wasDirectDrive = false;
+
+  // Phone orientation: a rotation resets the tilt; the landscape side is read from gravity once.
+  Orientation _screenOrientation = Orientation.portrait;
+  PhoneOrientation? _landscapeSide;
+  // Since when gravity along x has pointed to the other landscape side (a 180 degree flip under way).
+  DateTime? _oppositeSideSince;
+
+  // Direct drive in idle: the held button, the chosen speed, and whether a nonzero `drive` is on the wire.
+  HoldDirection _driveDirection = HoldDirection.none;
+  double _driveSpeedMetersPerSecond = driveDefaultSpeedMetersPerSecond;
+  bool _driveLineActive = false;
+  double _lastDriveVelocityMetersPerSecond = 0;
+  DateTime? _driveStoppedAt;
+  Timer? _driveStoppedTimer;
+  // After hold_upright / swing_up no drive goes out until the new mode shows up in telemetry.
+  DateTime? _driveSuppressedUntil;
 
   Command? _pendingEmergencyStop;
   int _emergencyAttempts = 0;
@@ -122,7 +143,37 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Target in meters the current phone roll maps to, or null before the first sample.
   double? get tiltTargetMeters => _tiltController.targetMeters;
-  HoldDirection get holdDirection => _holdController.direction;
+  HoldDirection get holdDirection => _driveDirection != HoldDirection.none
+      ? _driveDirection
+      : _holdController.direction;
+
+  /// Velocity of the drive being sent right now (button or tilt), or null when nothing is driving.
+  double? get drivingVelocityMetersPerSecond =>
+      _driveLineActive ? _lastDriveVelocityMetersPerSecond : null;
+
+  /// True for a few seconds after a drive ended, for the status line.
+  bool get driveJustStopped {
+    final stoppedAt = _driveStoppedAt;
+    return !_driveLineActive &&
+        stoppedAt != null &&
+        _now().difference(stoppedAt) < driveStoppedMessageDuration;
+  }
+
+  bool get _driveSuppressed {
+    final until = _driveSuppressedUntil;
+    return until != null && _now().isBefore(until);
+  }
+
+  /// Speed in m/s of the direct drive in idle (Left / Right and full tilt).
+  double get driveSpeedMetersPerSecond => _driveSpeedMetersPerSecond;
+
+  /// Drive speed in m/s the phone roll maps to in idle, or null before the first sample.
+  double? get tiltDriveVelocityMetersPerSecond =>
+      _tiltController.driveVelocityMetersPerSecond(_driveSpeedMetersPerSecond);
+
+  /// True when Left, Right and tilt drive the belt directly (fresh `idle`) instead of moving
+  /// the target: not while balancing, not in swing-up. With an unknown mode they move the target.
+  bool get usesDirectDrive => _freshMode == PendulumMode.idle;
   EmergencyStopState get emergencyStopState => _emergencyState;
   CommandFeedback? get feedback => _feedback;
   bool get isLinkConnected =>
@@ -194,6 +245,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _releaseInputs();
     _wasStabilizing = false;
     _wasMovable = false;
+    _wasDirectDrive = false;
     _tiltAutoOnArmed = true;
     notifyListeners();
 
@@ -211,8 +263,18 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     await link.connect();
   }
 
-  void swingUp() =>
-      _sendLabeledCommand(Command.swingUp(_idGenerator.next()), 'Swing-up');
+  void swingUp() {
+    _endDriveForModeSwitch();
+    _sendLabeledCommand(Command.swingUp(_idGenerator.next()), 'Swing-up');
+  }
+
+  /// Before a command that leaves idle: no drive may go out any more, even though telemetry
+  /// still says idle for a few ticks. A running drive gets one `drive 0`.
+  void _endDriveForModeSwitch() {
+    _driveDirection = HoldDirection.none;
+    _stopDrive();
+    _driveSuppressedUntil = _now().add(driveSuppressionAfterModeSwitch);
+  }
 
   /// Toggle: switches holding off with `idle` while it is on, otherwise sends `hold_upright`.
   void holdUpright() {
@@ -228,6 +290,8 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
         'Hold upright off',
       );
     } else {
+      // Balancing starts: the belt must not keep being driven.
+      _endDriveForModeSwitch();
       _sendLabeledCommand(
         Command.holdUpright(_idGenerator.next()),
         'Hold upright',
@@ -322,6 +386,9 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   /// Sets target 0. With tilt control on, it switches tilt off first (and stays off).
   void centerTarget() {
     if (!canMoveCart) return;
+    // A held Left / Right drive must not race the move to the center.
+    _driveDirection = HoldDirection.none;
+    _stopDrive();
     final wasTilting = _tiltEnabled;
     if (wasTilting) {
       _userSwitchedTiltOff = true;
@@ -345,6 +412,9 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Queues `emergency_stop` and keeps sending it until acked, also across reconnects.
   void emergencyStop() {
+    // The e-stop goes out first; a drive 0 right after it only makes sure the drive is not left running.
+    final hadDriveLine = _driveLineActive;
+    _driveLineActive = false;
     _releaseInputs();
     final command = Command.emergencyStop(_idGenerator.next());
     _pendingEmergencyStop = command;
@@ -364,11 +434,19 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       (_) => _attemptEmergencyStop(),
     );
     _attemptEmergencyStop();
+    if (hadDriveLine) _link?.send(Command.drive(_idGenerator.next(), 0));
     notifyListeners();
   }
 
   void startHold(HoldDirection direction) {
     if (_tiltEnabled || !isLinkConnected || !canMoveCart) return;
+    if (usesDirectDrive) {
+      if (_driveSuppressed) return;
+      _driveDirection = direction;
+      _lastTickAt = _now();
+      notifyListeners();
+      return;
+    }
     // Idle jog (and an unknown mode) starts from the measured cart position; stabilize continues from the reported target.
     final telemetry = _telemetry;
     final startTarget = telemetry?.mode == PendulumMode.stabilize
@@ -380,10 +458,77 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void stopHold() {
+    final wasDriving = _driveDirection != HoldDirection.none;
+    _driveDirection = HoldDirection.none;
+    _stopDrive();
+    if (wasDriving) {
+      notifyListeners();
+      return;
+    }
     if (!_holdController.isHolding) return;
     _holdController.stopHold();
     notifyListeners();
   }
+
+  /// Picks the drive speed; only the listed speeds are accepted.
+  void setDriveSpeed(double metersPerSecond) {
+    if (!driveSpeedChoicesMetersPerSecond.contains(metersPerSecond)) return;
+    if (_driveSpeedMetersPerSecond == metersPerSecond) return;
+    _driveSpeedMetersPerSecond = metersPerSecond;
+    notifyListeners();
+  }
+
+  /// Called when the screen rotates: the tilt filter and the "set level" zero start over and the
+  /// target glides again, so the rotation never makes the cart jump.
+  void setScreenOrientation(Orientation orientation) {
+    if (orientation == _screenOrientation) return;
+    _screenOrientation = orientation;
+    _landscapeSide = null;
+    _oppositeSideSince = null;
+    _restartTilt();
+  }
+
+  /// Tilt starts over: filter and zero cleared, the target glides from the cart, a tilt drive stops.
+  void _restartTilt() {
+    _tiltController.reset();
+    _tiltSampleDirty = true;
+    if (_tiltEnabled) {
+      _tiltRamping = true;
+      _holdController.setTarget(_telemetry?.cartPositionMeters ?? 0);
+    }
+    _stopDrive();
+  }
+
+  /// Follows the landscape side from gravity along x; a flip to the other side counts only after
+  /// it has lasted [landscapeFlipConfirmAfter]. Returns true while a flip is pending: the roll
+  /// would have the wrong sign, so such samples are skipped and the drive stays stopped.
+  bool _updateLandscapeSide(double accelerationX, DateTime current) {
+    final candidate = landscapeSideFromAccelerationX(accelerationX);
+    final side = _landscapeSide;
+    if (side == null) {
+      _landscapeSide = candidate;
+      return false;
+    }
+    if (candidate == null || candidate == side) {
+      _oppositeSideSince = null;
+      return false;
+    }
+    final since = _oppositeSideSince ?? current;
+    _oppositeSideSince = since;
+    if (current.difference(since) >= landscapeFlipConfirmAfter) {
+      _landscapeSide = candidate;
+      _oppositeSideSince = null;
+      _restartTilt();
+      return false;
+    }
+    _stopDrive();
+    return true;
+  }
+
+  PhoneOrientation? get _phoneOrientation =>
+      _screenOrientation == Orientation.portrait
+      ? PhoneOrientation.portrait
+      : _landscapeSide;
 
   void toggleTilt() => setTiltControl(!_tiltEnabled);
 
@@ -435,6 +580,13 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
         mode != PendulumMode.stabilize &&
         mode != PendulumMode.idle) {
       _releaseInputs(tiltReleasedReason: 'mode changed');
+    }
+    if (mode != null && mode != PendulumMode.idle) _driveSuppressedUntil = null;
+    // Balancing (or any other mode) starts: the belt must not keep being driven.
+    if (!usesDirectDrive &&
+        (_driveDirection != HoldDirection.none || _driveLineActive)) {
+      _driveDirection = HoldDirection.none;
+      _stopDrive();
     }
     if (telemetry.mode != PendulumMode.stabilize) _tiltAutoOnArmed = true;
     _autoEnableTilt();
@@ -578,17 +730,52 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _link?.send(command);
   }
 
-  /// Stops hold and tilt; a non-null [tiltReleasedReason] re-arms auto-on and explains the release.
+  /// Stops hold, drive and tilt; a non-null [tiltReleasedReason] re-arms auto-on and explains the release.
+  /// A running drive gets one `drive 0`.
   void _releaseInputs({String? tiltReleasedReason}) {
-    final wasHolding = _holdController.isHolding;
+    final wasHolding =
+        _holdController.isHolding || _driveDirection != HoldDirection.none;
     _holdController.stopHold();
+    _driveDirection = HoldDirection.none;
     final wasTilting = _tiltEnabled;
     _setTiltEnabled(false);
+    _stopDrive();
     if (wasTilting && tiltReleasedReason != null) {
       _tiltAutoOnArmed = true;
       reportBlocked('Tilt control', 'Tilt released: $tiltReleasedReason');
     }
     if (wasHolding && !wasTilting && !_disposed) notifyListeners();
+  }
+
+  /// Sends one `drive 0` if a nonzero drive is on the wire, then stops sending. Safe at any time:
+  /// it also goes out while an emergency stop is pending, since it only makes the cart stop.
+  void _stopDrive() {
+    if (!_driveLineActive) return;
+    _driveLineActive = false;
+    _driveStoppedAt = _now();
+    _driveStoppedTimer?.cancel();
+    _driveStoppedTimer = Timer(driveStoppedMessageDuration, () {
+      if (!_disposed) notifyListeners();
+    });
+    _link?.send(Command.drive(_idGenerator.next(), 0));
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Sends the velocity for this tick: nonzero values every tick, a zero once after a nonzero one.
+  void _sendDrive(double velocityMetersPerSecond) {
+    if (velocityMetersPerSecond == 0) {
+      _stopDrive();
+      return;
+    }
+    final changed =
+        !_driveLineActive ||
+        _lastDriveVelocityMetersPerSecond != velocityMetersPerSecond;
+    _driveLineActive = true;
+    _lastDriveVelocityMetersPerSecond = velocityMetersPerSecond;
+    _sendUserCommand(
+      Command.drive(_idGenerator.next(), velocityMetersPerSecond),
+    );
+    if (changed && !_disposed) notifyListeners();
   }
 
   void _startSensor() {
@@ -666,13 +853,25 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     }
     if (!isLinkConnected || !movable) {
-      if (_holdController.isHolding || _tiltEnabled) {
+      if (_holdController.isHolding ||
+          _tiltEnabled ||
+          _driveDirection != HoldDirection.none ||
+          _driveLineActive) {
         _releaseInputs(
           tiltReleasedReason: !isLinkConnected
               ? 'not connected'
               : (!_hasFreshTelemetry ? 'telemetry stale' : 'mode changed'),
         );
       }
+      return;
+    }
+    final directDrive = usesDirectDrive;
+    if (directDrive != _wasDirectDrive) {
+      _wasDirectDrive = directDrive;
+      _handleDriveModeChange(directDrive);
+    }
+    if (directDrive) {
+      _driveTick();
       return;
     }
     if (_holdController.isHolding) {
@@ -696,10 +895,41 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Leaving idle ends the drive; tilt then glides from the cart, in either direction, never jumps.
+  void _handleDriveModeChange(bool directDrive) {
+    // A target hold (from stabilize) must not stay "held" in a mode that no longer uses it.
+    _holdController.stopHold();
+    if (!directDrive) {
+      _driveDirection = HoldDirection.none;
+      _stopDrive();
+    }
+    if (_tiltEnabled) {
+      _tiltRamping = true;
+      _holdController.setTarget(_telemetry?.cartPositionMeters ?? 0);
+    }
+    notifyListeners();
+  }
+
+  /// Direct drive in idle: the held button or the phone roll gives a velocity, faded near the rail ends.
+  void _driveTick() {
+    // A landscape flip is being confirmed, or hold_upright / swing_up was just sent: no drive.
+    if (_oppositeSideSince != null || _driveSuppressed) return;
+    double? velocity;
+    if (_driveDirection != HoldDirection.none) {
+      velocity = _driveDirection.sign * _driveSpeedMetersPerSecond;
+    } else if (_tiltEnabled) {
+      velocity = tiltDriveVelocityMetersPerSecond;
+    }
+    if (velocity == null) return;
+    final position = _telemetry?.cartPositionMeters ?? 0;
+    _sendDrive(driveVelocityWithEndFade(velocity, position));
+  }
+
   void _setTiltEnabled(bool enabled) {
     if (_tiltEnabled == enabled) return;
     _tiltEnabled = enabled;
     _tiltRamping = enabled;
+    if (!enabled) _stopDrive();
     if (enabled) {
       // Start from where the cart is, so switching tilt on does not make the cart jump.
       _holdController.stopHold();
@@ -714,27 +944,39 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     final current = _now();
     final previous = _lastAccelerometerAt;
     _lastAccelerometerAt = current;
-    final rollDegrees = rollDegreesFromAcceleration(
-      accelerationX: event.x,
-      accelerationY: event.y,
-      accelerationZ: event.z,
-    );
-    if (previous != null && current.difference(previous) > sensorStallAfter) {
-      // After a gap the old filter value is stale: start over and glide, never jump.
-      _tiltController.resetFilter(rollDegrees);
-      if (_tiltEnabled) {
-        _tiltRamping = true;
-        _holdController.setTarget(_telemetry?.cartPositionMeters ?? 0);
+    final flipPending =
+        _screenOrientation == Orientation.landscape &&
+        _updateLandscapeSide(event.x, current);
+    final orientation = flipPending ? null : _phoneOrientation;
+    // Landscape side not known yet (phone too flat): the sensor works, but no roll sample yet.
+    final rollDegrees = orientation == null
+        ? null
+        : rollDegreesForOrientation(
+            accelerationX: event.x,
+            accelerationY: event.y,
+            accelerationZ: event.z,
+            orientation: orientation,
+          );
+    // A roll this large means the phone is held in another orientation than the screen shows
+    // (the screen rotates a moment after the phone): such a sample must not move the cart.
+    if (rollDegrees != null && rollDegrees.abs() <= maxPlausibleRollDegrees) {
+      if (previous != null && current.difference(previous) > sensorStallAfter) {
+        // After a gap the old filter value is stale: start over and glide, never jump.
+        _tiltController.resetFilter(rollDegrees);
+        if (_tiltEnabled) {
+          _tiltRamping = true;
+          _holdController.setTarget(_telemetry?.cartPositionMeters ?? 0);
+        }
+      } else {
+        _tiltController.addSample(
+          rollDegrees,
+          previous == null
+              ? 0.0
+              : current.difference(previous).inMicroseconds / 1e6,
+        );
       }
-    } else {
-      _tiltController.addSample(
-        rollDegrees,
-        previous == null
-            ? 0.0
-            : current.difference(previous).inMicroseconds / 1e6,
-      );
+      _tiltSampleDirty = true;
     }
-    _tiltSampleDirty = true;
     if (_tiltSensorStatus != TiltSensorStatus.available) {
       _sensorDetectionTimer?.cancel();
       _sensorDetectionTimer = null;
@@ -775,6 +1017,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _feedbackTimer?.cancel();
     _confirmationTimer?.cancel();
     _sensorDetectionTimer?.cancel();
+    _driveStoppedTimer?.cancel();
     _accelerometerSubscription?.cancel();
     _telemetrySubscription?.cancel();
     _ackSubscription?.cancel();

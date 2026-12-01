@@ -87,17 +87,34 @@ class FakeLink implements PendulumLink {
       sent.where((command) => command.kind == CommandKind.setTarget);
   Iterable<Command> get emergencyStops =>
       sent.where((command) => command.kind == CommandKind.emergencyStop);
+  Iterable<Command> get drives =>
+      sent.where((command) => command.kind == CommandKind.drive);
+
+  /// Velocities of the `drive` commands sent so far, in order.
+  List<double> get driveVelocities => [
+    for (final command in drives) command.velocityMetersPerSecond!,
+  ];
 }
 
-AccelerometerEvent _accelerometerEvent(double rollDegrees) {
+/// Accelerometer sample for a phone held in [orientation] with the screen's right edge [rollDegrees] down.
+AccelerometerEvent _accelerometerEvent(
+  double rollDegrees, [
+  PhoneOrientation orientation = PhoneOrientation.portrait,
+]) {
   final radians = rollDegrees * math.pi / 180;
-  // Right edge down (positive roll) leans the measured "up" vector toward -x.
-  return AccelerometerEvent(
-    -9.81 * math.sin(radians),
-    0,
-    9.81 * math.cos(radians),
-    DateTime(2026),
-  );
+  final sine = 9.81 * math.sin(radians);
+  final cosine = 9.81 * math.cos(radians);
+  switch (orientation) {
+    case PhoneOrientation.portrait:
+      // Right edge down (positive roll) leans the measured "up" vector toward -x.
+      return AccelerometerEvent(-sine, 0, cosine, DateTime(2026));
+    case PhoneOrientation.landscapeLeft:
+      // Top of the phone to the left: gravity "up" is +x, the screen's right edge is the -y edge.
+      return AccelerometerEvent(cosine, sine, 0, DateTime(2026));
+    case PhoneOrientation.landscapeRight:
+      // Top of the phone to the right: gravity "up" is -x, the screen's right edge is the +y edge.
+      return AccelerometerEvent(-cosine, -sine, 0, DateTime(2026));
+  }
 }
 
 class Harness {
@@ -119,6 +136,9 @@ class Harness {
 
   /// Phone roll (degrees) that [run] feeds to the session every step; null means no sensor events.
   double? roll;
+
+  /// How the simulated phone is held when [run] and [emitRoll] feed accelerometer events.
+  PhoneOrientation eventOrientation = PhoneOrientation.portrait;
   late final PendulumSession session;
   final List<FakeLink> links = [];
   DateTime now = DateTime(2026, 1, 1);
@@ -149,14 +169,16 @@ class Harness {
       } else if (mode != null) {
         link.emitTelemetry(mode);
       }
-      if (roll != null) sensor.add(_accelerometerEvent(roll!));
+      if (roll != null) {
+        sensor.add(_accelerometerEvent(roll!, eventOrientation));
+      }
       await tester.pump(const Duration(milliseconds: 50));
     }
   }
 
   /// Delivers one accelerometer event for [rollDegrees] right away.
   Future<void> emitRoll(double rollDegrees) async {
-    sensor.add(_accelerometerEvent(rollDegrees));
+    sensor.add(_accelerometerEvent(rollDegrees, eventOrientation));
     await tester.pump();
   }
 
@@ -564,18 +586,16 @@ void main() {
       harness.finish();
     });
 
-    testWidgets('holding Left in idle starts from the cart position', (
+    testWidgets('holding Left in idle drives the belt, not the target', (
       tester,
     ) async {
       final harness = Harness(tester);
       await harness.startConnected(mode: PendulumMode.idle);
       harness.session.startHold(HoldDirection.left);
       await harness.run(200, mode: PendulumMode.idle);
-      expect(harness.link.setTargets, isNotEmpty);
-      // The fake telemetry has the cart at 0 and an old target of 0, so check the sign and size.
-      final first = harness.link.setTargets.first.targetCartPositionMeters!;
-      expect(first, lessThan(0));
-      expect(first, greaterThan(-0.1));
+      expect(harness.link.setTargets, isEmpty);
+      expect(harness.link.driveVelocities, isNotEmpty);
+      expect(harness.link.driveVelocities.first, lessThan(0));
       harness.finish();
     });
   });
@@ -1542,6 +1562,660 @@ void main() {
       for (final command in harness.link.setTargets) {
         expect(command.targetCartPositionMeters!.isFinite, isTrue);
       }
+      harness.finish();
+    });
+  });
+
+  group('direct drive in idle', () {
+    testWidgets('Left held sends drive at 20 Hz with -speed, release sends 0', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.link.sent.clear();
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(1000, mode: PendulumMode.idle);
+
+      final held = harness.link.driveVelocities;
+      expect(held.length, inInclusiveRange(19, 21));
+      expect(held.every((velocity) => velocity == -0.2), isTrue);
+      final ids = [for (final command in harness.link.drives) command.id];
+      expect(ids.toSet().length, ids.length);
+      expect(harness.link.setTargets, isEmpty);
+
+      harness.session.stopHold();
+      expect(harness.link.driveVelocities.length, held.length + 1);
+      expect(harness.link.driveVelocities.last, 0);
+      await harness.run(500, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.length, held.length + 1);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      harness.finish();
+    });
+
+    testWidgets('Right drives positive; the chosen speed is used', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      expect(harness.session.driveSpeedMetersPerSecond, 0.2);
+      harness.session.setDriveSpeed(0.25);
+      expect(harness.session.driveSpeedMetersPerSecond, 0.2);
+      harness.session.setDriveSpeed(0.3);
+      harness.session.startHold(HoldDirection.right);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities, isNotEmpty);
+      expect(harness.link.driveVelocities.every((v) => v == 0.3), isTrue);
+      harness.session.stopHold();
+      harness.session.setDriveSpeed(0.1);
+      harness.session.startHold(HoldDirection.right);
+      await harness.run(100, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.last, 0.1);
+      harness.finish();
+    });
+
+    testWidgets('the speed toward a rail end fades to 0 near the soft limit', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+
+      final halfFade = targetLimitMeters - driveEndFadeDistanceMeters(0.2) / 2;
+      Future<void> holdAt(
+        HoldDirection direction,
+        double positionMeters,
+      ) async {
+        harness.session.startHold(direction);
+        harness.link.sent.clear();
+        for (var step = 0; step < 3; step++) {
+          harness.now = harness.now.add(const Duration(milliseconds: 50));
+          harness.link.emitTelemetry(
+            PendulumMode.idle,
+            cartPositionMeters: positionMeters,
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        harness.session.stopHold();
+      }
+
+      // Halfway through the fade zone of 0.2 m/s: half speed toward the end.
+      await holdAt(HoldDirection.right, halfFade);
+      expect(harness.link.driveVelocities.first, closeTo(0.1, 1e-9));
+      // At the soft limit the speed toward the end is 0, so nothing is sent.
+      await holdAt(HoldDirection.right, 0.378);
+      expect(
+        harness.link.drives.where((c) => c.velocityMetersPerSecond != 0),
+        isEmpty,
+      );
+      // Away from the end the speed is not reduced.
+      await holdAt(HoldDirection.left, halfFade);
+      expect(harness.link.driveVelocities.first, -0.2);
+      harness.finish();
+    });
+
+    testWidgets('blocked states start no drive and send nothing', (
+      tester,
+    ) async {
+      final cases = <String, PendulumMode>{
+        'swing_up': PendulumMode.swingUp,
+        'fault': PendulumMode.fault,
+        'emergency_stop': PendulumMode.emergencyStop,
+      };
+      for (final entry in cases.entries) {
+        final harness = Harness(tester);
+        await harness.startConnected(mode: entry.value);
+        harness.session.startHold(HoldDirection.left);
+        await harness.run(300, mode: entry.value);
+        expect(
+          harness.session.holdDirection,
+          HoldDirection.none,
+          reason: entry.key,
+        );
+        expect(harness.link.sent, isEmpty, reason: entry.key);
+        harness.finish();
+      }
+
+      // A fault flag with a known idle mode also blocks.
+      final fault = Harness(tester);
+      await fault.startConnected(mode: PendulumMode.idle);
+      fault.link.emitTelemetry(PendulumMode.idle, fault: 'limit_switch_left');
+      await tester.pump();
+      fault.session.startHold(HoldDirection.left);
+      expect(fault.session.holdDirection, HoldDirection.none);
+      expect(fault.link.sent, isEmpty);
+      fault.finish();
+
+      // Acknowledged e-stop, even when telemetry still says idle.
+      final estop = Harness(tester);
+      await estop.startConnected(mode: PendulumMode.idle);
+      estop.session.emergencyStop();
+      estop.link.emitAck(estop.link.emergencyStops.first.id);
+      await tester.pump();
+      estop.link.sent.clear();
+      estop.session.startHold(HoldDirection.left);
+      await estop.run(300, mode: PendulumMode.idle);
+      expect(estop.link.sent, isEmpty);
+      estop.finish();
+
+      // No telemetry yet.
+      final silent = Harness(tester);
+      await silent.session.start();
+      silent.link.setState(LinkConnectionState.connected);
+      await tester.pump();
+      silent.session.startHold(HoldDirection.left);
+      await silent.run(300, mode: null);
+      expect(silent.link.sent, isEmpty);
+      silent.finish();
+
+      // Link down.
+      final offline = Harness(tester);
+      await offline.startConnected(mode: PendulumMode.idle);
+      offline.link.setState(LinkConnectionState.disconnected);
+      await tester.pump();
+      offline.session.startHold(HoldDirection.left);
+      await offline.run(300, mode: PendulumMode.idle);
+      expect(offline.session.holdDirection, HoldDirection.none);
+      expect(offline.link.sent, isEmpty);
+      offline.finish();
+    });
+
+    testWidgets('stale telemetry stops a running drive with one drive 0', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.right);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.last, 0.2);
+      final before = harness.link.driveVelocities.length;
+      await harness.run(1000, mode: null);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      final after = harness.link.driveVelocities;
+      expect(after.last, 0);
+      expect(after.where((v) => v == 0).length, 1);
+      // The drive kept going only until the telemetry went stale (500 ms), then stopped.
+      expect(after.length, lessThanOrEqualTo(before + 12));
+      harness.finish();
+    });
+
+    testWidgets('a disconnect stops the drive and sends no more', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.right);
+      await harness.run(200, mode: PendulumMode.idle);
+      harness.link.setState(LinkConnectionState.disconnected);
+      await tester.pump();
+      expect(harness.session.holdDirection, HoldDirection.none);
+      harness.link.sent.clear();
+      await harness.run(300, mode: PendulumMode.idle);
+      expect(harness.link.sent, isEmpty);
+      harness.finish();
+    });
+
+    testWidgets('lifecycle pause during a drive sends 0', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.last, -0.2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(harness.link.driveVelocities.last, 0);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      final count = harness.link.driveVelocities.length;
+      await harness.run(300, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.length, count);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      harness.finish();
+    });
+
+    testWidgets('emergency stop goes out first, then a drive 0', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      harness.link.sent.clear();
+      harness.session.emergencyStop();
+      expect(harness.link.sent.map((command) => command.kind), [
+        CommandKind.emergencyStop,
+        CommandKind.drive,
+      ]);
+      expect(harness.link.driveVelocities.single, 0);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      harness.finish();
+    });
+
+    testWidgets('Stop releases the drive before sending idle', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      harness.link.sent.clear();
+      harness.session.stop();
+      expect(harness.link.sent.map((command) => command.kind), [
+        CommandKind.drive,
+        CommandKind.idle,
+      ]);
+      expect(harness.link.driveVelocities.single, 0);
+      harness.finish();
+    });
+
+    testWidgets('switching the link releases the drive on the old link', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(100, mode: PendulumMode.idle);
+      final oldLink = harness.link;
+      unawaited(harness.session.selectLink(LinkKind.esp32));
+      await tester.pump();
+      expect(oldLink.driveVelocities.last, 0);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      harness.finish();
+    });
+
+    testWidgets('idle to stabilize while driving stops the drive', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      harness.link.emitTelemetry(PendulumMode.stabilize);
+      await tester.pump();
+      expect(harness.link.driveVelocities.last, 0);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      harness.link.sent.clear();
+      await harness.run(300);
+      expect(harness.link.drives, isEmpty);
+      harness.finish();
+    });
+
+    testWidgets('Hold upright from idle stops a running drive first', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      harness.link.sent.clear();
+      harness.session.holdUpright();
+      expect(harness.link.sent.map((command) => command.kind), [
+        CommandKind.drive,
+        CommandKind.holdUpright,
+      ]);
+      expect(harness.link.driveVelocities.single, 0);
+      harness.finish();
+    });
+
+    testWidgets('in stabilize Left still moves the target, never the belt', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected();
+      harness.link.sent.clear();
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(500);
+      expect(harness.link.setTargets.length, greaterThan(5));
+      final targets = [
+        for (final command in harness.link.setTargets)
+          command.targetCartPositionMeters!,
+      ];
+      expect(targets.last, lessThan(targets.first));
+      expect(harness.link.drives, isEmpty);
+      harness.session.stopHold();
+      expect(harness.link.drives, isEmpty);
+      harness.finish();
+    });
+
+    testWidgets('tilt in idle maps the roll to a drive speed', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.roll = 15;
+      await harness.emitRoll(15);
+      harness.session.setTiltControl(true);
+      expect(harness.session.tiltEnabled, isTrue);
+      harness.link.sent.clear();
+      await harness.run(500, mode: PendulumMode.idle);
+
+      // (15 - 4) / (25 - 4) of the 0.2 m/s full scale.
+      final expected = 11 / 21 * 0.2;
+      expect(harness.link.driveVelocities, isNotEmpty);
+      expect(
+        harness.link.driveVelocities.every((v) => (v - expected).abs() < 1e-4),
+        isTrue,
+      );
+      expect(
+        harness.session.tiltDriveVelocityMetersPerSecond,
+        closeTo(expected, 1e-4),
+      );
+      expect(harness.link.setTargets, isEmpty);
+
+      // Full tilt the other way uses the chosen full-scale speed.
+      harness.session.setDriveSpeed(0.3);
+      harness.roll = -40;
+      await harness.run(1000, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.last, closeTo(-0.3, 1e-3));
+
+      // Level again: one zero, then silence.
+      final zerosBefore = harness.link.driveVelocities
+          .where((v) => v == 0)
+          .length;
+      harness.roll = 0;
+      await harness.run(1000, mode: PendulumMode.idle);
+      final velocities = harness.link.driveVelocities;
+      expect(velocities.last, 0);
+      expect(velocities.where((v) => v == 0).length, zerosBefore + 1);
+      final count = velocities.length;
+      await harness.run(300, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.length, count);
+      harness.finish();
+    });
+
+    testWidgets('switching tilt off while it drives sends a drive 0', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.roll = 20;
+      await harness.emitRoll(20);
+      harness.session.setTiltControl(true);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.last, greaterThan(0));
+      harness.session.setTiltControl(false);
+      expect(harness.link.driveVelocities.last, 0);
+      harness.finish();
+    });
+  });
+
+  group('phone orientation', () {
+    testWidgets('right edge of the screen down is positive roll in all three', (
+      tester,
+    ) async {
+      for (final orientation in PhoneOrientation.values) {
+        final harness = Harness(tester);
+        harness.eventOrientation = orientation;
+        await harness.startConnected();
+        if (orientation != PhoneOrientation.portrait) {
+          harness.session.setScreenOrientation(Orientation.landscape);
+        }
+        await harness.emitRoll(15);
+        expect(
+          harness.session.tiltRollDegrees,
+          closeTo(15, 0.01),
+          reason: '$orientation',
+        );
+        harness.roll = -20;
+        await harness.run(1000, mode: null);
+        expect(
+          harness.session.tiltRollDegrees,
+          closeTo(-20, 0.5),
+          reason: '$orientation',
+        );
+        harness.finish();
+      }
+    });
+
+    testWidgets(
+      'a rotation resets the tilt filter and the zero without a jump',
+      (tester) async {
+        final harness = Harness(tester);
+        await harness.startConnected();
+        harness.roll = 0;
+        await harness.run(300);
+        expect(harness.session.tiltEnabled, isTrue);
+        harness.roll = 10;
+        await harness.run(500);
+        harness.session.setLevel();
+        harness.roll = 30;
+        await harness.run(1500);
+        expect(
+          harness.link.setTargets.last.targetCartPositionMeters,
+          greaterThan(0.05),
+        );
+
+        // Rotate with the phone held at 30 degrees: the zero offset and the filter start over.
+        harness.eventOrientation = PhoneOrientation.landscapeLeft;
+        harness.session.setScreenOrientation(Orientation.landscape);
+        expect(harness.session.tiltRollDegrees, isNull);
+        expect(harness.session.tiltTargetMeters, isNull);
+        harness.link.sent.clear();
+        await harness.run(100);
+        expect(harness.session.tiltRollDegrees, closeTo(30, 0.01));
+        // The target restarts from the cart (at 0) and glides: no jump to the 30 degree target.
+        final first = harness.link.setTargets.first.targetCartPositionMeters!;
+        expect(first.abs(), lessThan(0.02));
+        harness.finish();
+      },
+    );
+
+    testWidgets('after a rotation no target is sent until a roll is known', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected();
+      await harness.emitRoll(0);
+      expect(harness.session.tiltEnabled, isTrue);
+      harness.session.setScreenOrientation(Orientation.landscape);
+      harness.link.sent.clear();
+      // The phone is flat: no landscape side can be told, so no roll sample yet.
+      harness.roll = null;
+      harness.sensor.add(AccelerometerEvent(0, 0, 9.81, DateTime(2026)));
+      await harness.run(200);
+      expect(harness.session.tiltRollDegrees, isNull);
+      expect(harness.link.setTargets, isEmpty);
+      harness.finish();
+    });
+
+    testWidgets('a sample from the wrong orientation is ignored', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected();
+      await harness.emitRoll(5);
+      expect(harness.session.tiltRollDegrees, closeTo(5, 0.01));
+      // The phone is already sideways but the screen has not rotated yet: roll would read 90.
+      harness.sensor.add(
+        _accelerometerEvent(0, PhoneOrientation.landscapeLeft),
+      );
+      await tester.pump();
+      expect(harness.session.tiltRollDegrees, closeTo(5, 0.01));
+      harness.finish();
+    });
+
+    testWidgets('Set level resets when the screen rotates', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      await harness.emitRoll(10);
+      harness.session.setLevel();
+      expect(harness.session.tiltRollDegrees, closeTo(0, 0.01));
+      harness.eventOrientation = PhoneOrientation.landscapeRight;
+      harness.session.setScreenOrientation(Orientation.landscape);
+      await harness.emitRoll(10);
+      expect(harness.session.tiltRollDegrees, closeTo(10, 0.01));
+      harness.finish();
+    });
+  });
+
+  group('fix round: landscape flip, mode switch, center, status line', () {
+    testWidgets(
+      'a 180 degree flip in landscape keeps right edge down positive',
+      (tester) async {
+        final harness = Harness(tester);
+        harness.eventOrientation = PhoneOrientation.landscapeLeft;
+        await harness.startConnected(mode: PendulumMode.idle);
+        harness.session.setScreenOrientation(Orientation.landscape);
+        harness.roll = 15;
+        await harness.run(300, mode: PendulumMode.idle);
+        expect(harness.session.tiltRollDegrees, closeTo(15, 0.01));
+        harness.session.setTiltControl(true);
+        harness.link.sent.clear();
+        await harness.run(300, mode: PendulumMode.idle);
+        expect(harness.link.driveVelocities, isNotEmpty);
+        expect(harness.link.driveVelocities.every((v) => v > 0), isTrue);
+
+        // The phone is turned over to the other landscape side, still tilted right edge down.
+        harness.eventOrientation = PhoneOrientation.landscapeRight;
+        harness.link.sent.clear();
+        await harness.run(1000, mode: PendulumMode.idle);
+        final velocities = harness.link.driveVelocities;
+        // Never a wrong-way drive; the drive stops while the flip is confirmed, then resumes.
+        expect(velocities.every((v) => v >= 0), isTrue);
+        expect(velocities.first, 0);
+        expect(velocities.last, greaterThan(0));
+        expect(harness.session.tiltRollDegrees, closeTo(15, 0.01));
+        expect(harness.link.setTargets, isEmpty);
+        harness.finish();
+      },
+    );
+
+    testWidgets('a flip in stabilize never sends a wrong-way target', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      harness.eventOrientation = PhoneOrientation.landscapeLeft;
+      await harness.startConnected();
+      harness.session.setScreenOrientation(Orientation.landscape);
+      harness.roll = 15;
+      await harness.run(1500);
+      expect(harness.session.tiltEnabled, isTrue);
+      harness.eventOrientation = PhoneOrientation.landscapeRight;
+      harness.link.sent.clear();
+      await harness.run(1000);
+      final targets = [
+        for (final command in harness.link.setTargets)
+          command.targetCartPositionMeters!,
+      ];
+      expect(targets, isNotEmpty);
+      expect(targets.every((target) => target >= 0), isTrue);
+      expect(harness.session.tiltRollDegrees, closeTo(15, 0.01));
+      harness.finish();
+    });
+
+    testWidgets('a short glitch on the other side does not flip the side', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      harness.eventOrientation = PhoneOrientation.landscapeLeft;
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.setScreenOrientation(Orientation.landscape);
+      harness.roll = 15;
+      await harness.run(300, mode: PendulumMode.idle);
+      harness.eventOrientation = PhoneOrientation.landscapeRight;
+      await harness.run(100, mode: PendulumMode.idle);
+      harness.eventOrientation = PhoneOrientation.landscapeLeft;
+      await harness.run(500, mode: PendulumMode.idle);
+      expect(harness.session.tiltRollDegrees, closeTo(15, 0.5));
+      harness.finish();
+    });
+
+    for (final useSwingUp in [false, true]) {
+      testWidgets(
+        '${useSwingUp ? 'swing_up' : 'hold_upright'} stops the drive even when the mode change arrives late',
+        (tester) async {
+          final harness = Harness(tester);
+          await harness.startConnected(mode: PendulumMode.idle);
+          harness.session.startHold(HoldDirection.left);
+          await harness.run(200, mode: PendulumMode.idle);
+          harness.link.sent.clear();
+          if (useSwingUp) {
+            harness.session.swingUp();
+          } else {
+            harness.session.holdUpright();
+          }
+          expect(harness.link.sent.map((command) => command.kind), [
+            CommandKind.drive,
+            useSwingUp ? CommandKind.swingUp : CommandKind.holdUpright,
+          ]);
+          expect(harness.link.driveVelocities.single, 0);
+          expect(harness.session.holdDirection, HoldDirection.none);
+
+          // Telemetry still says idle for several ticks: no drive goes out, even if Left is pressed.
+          harness.session.startHold(HoldDirection.left);
+          await harness.run(500, mode: PendulumMode.idle);
+          expect(harness.link.driveVelocities.length, 1);
+          expect(harness.session.holdDirection, HoldDirection.none);
+          harness.finish();
+        },
+      );
+
+      testWidgets(
+        '${useSwingUp ? 'swing_up' : 'hold_upright'} also stops a tilt drive',
+        (tester) async {
+          final harness = Harness(tester);
+          await harness.startConnected(mode: PendulumMode.idle);
+          harness.roll = 20;
+          await harness.emitRoll(20);
+          harness.session.setTiltControl(true);
+          await harness.run(300, mode: PendulumMode.idle);
+          expect(harness.link.driveVelocities.last, greaterThan(0));
+          harness.link.sent.clear();
+          if (useSwingUp) {
+            harness.session.swingUp();
+          } else {
+            harness.session.holdUpright();
+          }
+          await harness.run(500, mode: PendulumMode.idle);
+          expect(harness.link.driveVelocities, [0]);
+          harness.finish();
+        },
+      );
+    }
+
+    testWidgets('driving works again once the mode has changed and returned', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.holdUpright();
+      harness.link.emitTelemetry(PendulumMode.stabilize);
+      await tester.pump();
+      harness.link.emitTelemetry(PendulumMode.idle);
+      await tester.pump();
+      harness.session.startHold(HoldDirection.right);
+      expect(harness.session.holdDirection, HoldDirection.right);
+      harness.finish();
+    });
+
+    testWidgets('Center in idle releases a held drive before set_target 0', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      harness.link.sent.clear();
+      harness.session.centerTarget();
+      expect(harness.link.sent.map((command) => command.kind), [
+        CommandKind.drive,
+        CommandKind.setTarget,
+      ]);
+      expect(harness.link.driveVelocities.single, 0);
+      expect(harness.session.holdDirection, HoldDirection.none);
+      // The finger is still down, but no drive follows.
+      await harness.run(300, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities.length, 1);
+      harness.finish();
+    });
+
+    testWidgets('the session reports a drive and its end for the status line', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      expect(harness.session.drivingVelocityMetersPerSecond, isNull);
+      expect(harness.session.driveJustStopped, isFalse);
+      harness.session.startHold(HoldDirection.left);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.session.drivingVelocityMetersPerSecond, -0.2);
+      harness.session.stopHold();
+      expect(harness.session.drivingVelocityMetersPerSecond, isNull);
+      expect(harness.session.driveJustStopped, isTrue);
+      await harness.run(3200, mode: PendulumMode.idle);
+      expect(harness.session.driveJustStopped, isFalse);
       harness.finish();
     });
   });

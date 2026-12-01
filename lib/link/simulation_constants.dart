@@ -256,3 +256,14 @@ const double centringSettledAngularVelocityRadiansPerSecond = 0.5;
 
 /// Swing-up starts anyway after the cart has sat centred this long.
 const double centringSettleTimeoutSeconds = 5;
+
+// --- Direct drive in idle (the `drive` command) ---
+
+/// Cart speed below which a drive that has been told to stop switches to holding its position.
+const double driveHoldEngageSpeedMetersPerSecond = 0.02;
+
+/// Speed at which the Coulomb friction feed forward of the drive reaches its full value.
+const double driveFrictionBlendSpeedMetersPerSecond = 0.02;
+
+/// Largest acceleration the drive's speed controller asks for: the 0.6 m/s^2 ramp plus a little feedback.
+const double driveControllerAccelerationLimitMetersPerSecondSquared = 0.9;
