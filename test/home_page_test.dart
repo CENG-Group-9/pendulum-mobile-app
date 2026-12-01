@@ -53,6 +53,7 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         PendulumApp(
+          showIntro: false,
           sessionFactory: () => PendulumSession(useAccelerometer: false),
         ),
       );

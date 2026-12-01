@@ -18,6 +18,7 @@ class TwinPainter extends CustomPainter {
     required this.rodAngleRadians,
     this.targetCartPositionMeters,
     required this.isDimmed,
+    this.neon = false,
     this.yawDegrees = TwinCamera.defaultYawDegrees,
     this.pitchDegrees = TwinCamera.defaultPitchDegrees,
     this.zoom = 1,
@@ -29,6 +30,9 @@ class TwinPainter extends CustomPainter {
   /// Null when the device does not report a target: no target marker is drawn.
   final double? targetCartPositionMeters;
   final bool isDimmed;
+
+  /// Dark theme: the cart, the target and the floor take the site's neon colours.
+  final bool neon;
   final double yawDegrees;
   final double pitchDegrees;
   final double zoom;
@@ -394,14 +398,16 @@ class TwinPainter extends CustomPainter {
         0.012,
         0.05,
         0.008,
-        _targetColor,
+        neon ? const Color(0xFF4F8CFF) : _targetColor,
       );
     }
 
     // 3D-printed gantry plate on four V-wheels, belt clamp, angle encoder at the pivot.
     final cartX = _onRail(cartPositionMeters);
     final cartCentreY = _cartPlateCentreYMeters;
-    final cartColor = _cartColor.withValues(alpha: opacity);
+    final cartColor = (neon ? const Color(0xFFB026FF) : _cartColor).withValues(
+      alpha: opacity,
+    );
     final wheelColor = _wheelColor.withValues(alpha: opacity);
     addBox(
       WorldPoint(cartX, cartCentreY, 0),
@@ -494,7 +500,7 @@ class TwinPainter extends CustomPainter {
       const WorldPoint(0, 0, 1),
       0.009,
       0.012,
-      const Color(0xFF34495E),
+      neon ? const Color(0xFFFF2D3D) : const Color(0xFF34495E),
     );
 
     items.sort((first, second) => second.depth.compareTo(first.depth));
@@ -646,12 +652,12 @@ class TwinPainter extends CustomPainter {
         WorldPoint(halfWidth, 0, halfDepth),
         WorldPoint(-halfWidth, 0, halfDepth),
       ]),
-      Paint()..color = const Color(0x1F808080),
+      Paint()..color = neon ? const Color(0x26B026FF) : const Color(0x1F808080),
     );
     final gridPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.6
-      ..color = const Color(0x33808080);
+      ..color = neon ? const Color(0x55B026FF) : const Color(0x33808080);
     for (var index = -3; index <= 3; index++) {
       final x = index * 0.2;
       canvas.drawLine(
@@ -687,7 +693,10 @@ class TwinPainter extends CustomPainter {
         WorldPoint(targetX + 0.006, 0.001, 0.14),
         WorldPoint(targetX - 0.006, 0.001, 0.14),
       ]),
-      Paint()..color = _targetColor.withValues(alpha: 0.85),
+      Paint()
+        ..color = (neon ? const Color(0xFF4F8CFF) : _targetColor).withValues(
+          alpha: 0.85,
+        ),
     );
   }
 
@@ -764,6 +773,7 @@ class TwinPainter extends CustomPainter {
       oldDelegate.rodAngleRadians != rodAngleRadians ||
       oldDelegate.targetCartPositionMeters != targetCartPositionMeters ||
       oldDelegate.isDimmed != isDimmed ||
+      oldDelegate.neon != neon ||
       oldDelegate.yawDegrees != yawDegrees ||
       oldDelegate.pitchDegrees != pitchDegrees ||
       oldDelegate.zoom != zoom;

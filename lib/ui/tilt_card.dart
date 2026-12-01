@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_theme.dart';
+
 import '../app/pendulum_session.dart';
 import '../control/target_logic.dart';
 import '../protocol/physical_constants.dart';
@@ -161,7 +163,9 @@ class TiltCard extends StatelessWidget {
                     trackColor: colors.outlineVariant,
                     deadZoneColor: colors.outline.withValues(alpha: 0.35),
                     rollColor: colors.primary,
-                    targetColor: Colors.amber.shade700,
+                    targetColor: BalerionColors.of(context).neon
+                        ? SiteDark.red
+                        : Colors.amber.shade700,
                   ),
                 ),
               ),

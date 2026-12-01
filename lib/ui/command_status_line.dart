@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_theme.dart';
+
 import '../app/command_feedback.dart';
 
 /// Reason for a rejected command (`ack.reason` from the firmware), without a prefix.
@@ -76,16 +78,16 @@ class CommandStatusLine extends StatelessWidget {
             ? emergencyStopUnconfirmedText
             : 'Sent: ${current.label} (no confirmation)';
         color = current.label == emergencyStopLabel
-            ? Colors.red.shade700
+            ? BalerionColors.of(context).bad
             : colors.onSurfaceVariant;
       case CommandFeedbackStatus.accepted:
         text = '✓ Accepted';
-        color = Colors.green.shade700;
+        color = BalerionColors.of(context).good;
         trailing = current!.label;
       case CommandFeedbackStatus.rejected:
         final reason = rejectionReasonText(current!.message);
         text = reason == null ? '✗ Rejected' : '✗ Rejected: $reason';
-        color = Colors.red.shade700;
+        color = BalerionColors.of(context).bad;
         trailing = current.label;
       case CommandFeedbackStatus.blocked:
         text = current!.message ?? 'Not available right now';

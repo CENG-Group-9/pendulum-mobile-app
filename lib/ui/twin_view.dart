@@ -159,6 +159,7 @@ class _TwinViewState extends State<TwinView> {
                         targetCartPositionMeters:
                             widget.targetCartPositionMeters,
                         isDimmed: widget.isDimmed,
+                        neon: Theme.of(context).brightness == Brightness.dark,
                         yawDegrees: _camera.yawDegrees,
                         pitchDegrees: _camera.pitchDegrees,
                         zoom: _camera.zoom,

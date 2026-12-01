@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_theme.dart';
 import '../app/pendulum_session.dart';
 import '../protocol/protocol.dart';
 import 'command_status_line.dart';
@@ -67,7 +68,10 @@ class _HomePageState extends State<HomePage> {
             return Scaffold(
               appBar: isLandscape
                   ? null
-                  : AppBar(title: const Text('Inverted Pendulum')),
+                  : AppBar(
+                      title: const GradientTitle('Inverted Pendulum'),
+                      actions: const [ThemeToggleButton()],
+                    ),
               body: SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.all(8),
@@ -111,10 +115,24 @@ class _HomePageState extends State<HomePage> {
   Widget _twinPanel(BuildContext context) {
     final telemetry = _session.telemetry;
     final isLive = telemetry != null;
+    final site = BalerionColors.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(
+          color: site.neon
+              ? site.purple.withValues(alpha: 0.45)
+              : Theme.of(context).dividerColor,
+        ),
         borderRadius: BorderRadius.circular(12),
+        // the site's dark sim panel: a deep gradient and a soft purple glow
+        gradient: site.neon
+            ? const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [SiteDark.surface, SiteDark.bg2],
+              )
+            : null,
+        boxShadow: site.glow(site.purple, blur: 26, alpha: 0.22),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(12),
@@ -144,8 +162,12 @@ class _HomePageState extends State<HomePage> {
           decoration: BoxDecoration(
             color:
                 _session.emergencyStopState == EmergencyStopState.acknowledged
-                ? Colors.green.shade700
-                : Colors.red.shade700,
+                ? (BalerionColors.of(context).neon
+                      ? const Color(0xFF178A5A)
+                      : Colors.green.shade700)
+                : (BalerionColors.of(context).neon
+                      ? const Color(0xFFC81E2E)
+                      : Colors.red.shade700),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
@@ -243,7 +265,12 @@ class _HomePageState extends State<HomePage> {
                 child: SingleChildScrollView(
                   child: Column(
                     children: [
-                      _linkSelector(compact: true),
+                      Row(
+                        children: [
+                          Expanded(child: _linkSelector(compact: true)),
+                          const ThemeToggleButton(),
+                        ],
+                      ),
                       const SizedBox(height: 3),
                       StatusBar(
                         connectionState: _session.connectionState,

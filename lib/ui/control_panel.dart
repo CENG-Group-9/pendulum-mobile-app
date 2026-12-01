@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_theme.dart';
+
 import '../app/command_feedback.dart';
 import '../app/pendulum_session.dart';
 import '../control/target_logic.dart';
@@ -294,6 +296,7 @@ class _ControlButtonState extends State<ControlButton> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final site = BalerionColors.of(context);
     final isBlocked = widget.blockedReason != null;
 
     Color background;
@@ -311,15 +314,26 @@ class _ControlButtonState extends State<ControlButton> {
         foreground = colors.primary;
         border = BorderSide(color: colors.outline);
       case ControlButtonStyle.danger:
-        background = Colors.red.shade700;
+        background = site.neon ? SiteDark.red : Colors.red.shade700;
         foreground = Colors.white;
     }
     if (widget.isActive && widget.style != ControlButtonStyle.danger) {
       // Current mode: strong fill, a check mark and a ring.
       background = colors.primary;
       foreground = colors.onPrimary;
-      border = BorderSide(color: colors.onSurface, width: 3);
+      border = BorderSide(
+        color: site.neon ? Colors.white : colors.onSurface,
+        width: site.neon ? 1.5 : 3,
+      );
     }
+    // In the dark theme the stop button and the active mode glow, like the site's neon.
+    final glow = isBlocked
+        ? const <BoxShadow>[]
+        : widget.style == ControlButtonStyle.danger
+        ? site.glow(site.red, blur: 24, alpha: 0.55)
+        : widget.isActive
+        ? site.glow(site.purple, blur: 18, alpha: 0.5)
+        : const <BoxShadow>[];
     if (isBlocked) {
       background = colors.onSurface.withValues(alpha: 0.08);
       foreground = colors.onSurface.withValues(alpha: 0.38);
@@ -351,42 +365,48 @@ class _ControlButtonState extends State<ControlButton> {
       child: AnimatedScale(
         scale: _isPressed ? ControlButton.pressedScale : 1,
         duration: const Duration(milliseconds: 80),
-        child: Material(
-          color: background,
-          shape: RoundedRectangleBorder(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
-            side: border ?? BorderSide.none,
+            boxShadow: glow,
           ),
-          clipBehavior: Clip.antiAlias,
-          child: Listener(
-            onPointerDown: _handlePointerDown,
-            onPointerUp: _handlePointerEnd,
-            onPointerCancel: _handlePointerEnd,
-            child: InkWell(
-              onTap: _handleTap,
-              child: SizedBox(
-                height: widget.height,
-                child: Center(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.isActive &&
-                            widget.style != ControlButtonStyle.danger) ...[
-                          Icon(
-                            Icons.check_circle,
-                            size: widget.fontSize + 2,
-                            color: foreground,
-                          ),
-                          const SizedBox(width: 6),
+          child: Material(
+            color: background,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: border ?? BorderSide.none,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Listener(
+              onPointerDown: _handlePointerDown,
+              onPointerUp: _handlePointerEnd,
+              onPointerCancel: _handlePointerEnd,
+              child: InkWell(
+                onTap: _handleTap,
+                child: SizedBox(
+                  height: widget.height,
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.isActive &&
+                              widget.style != ControlButtonStyle.danger) ...[
+                            Icon(
+                              Icons.check_circle,
+                              size: widget.fontSize + 2,
+                              color: foreground,
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          if (widget.icon != null) ...[
+                            Icon(widget.icon, color: foreground),
+                            const SizedBox(width: 8),
+                          ],
+                          Text(widget.label, style: textStyle),
                         ],
-                        if (widget.icon != null) ...[
-                          Icon(widget.icon, color: foreground),
-                          const SizedBox(width: 8),
-                        ],
-                        Text(widget.label, style: textStyle),
-                      ],
+                      ),
                     ),
                   ),
                 ),

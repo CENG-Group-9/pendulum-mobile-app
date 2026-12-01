@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_theme.dart';
+
 import '../link/pendulum_link.dart';
 import '../protocol/protocol.dart';
 
@@ -90,10 +92,11 @@ class StatusBar extends StatelessWidget {
     final current = telemetry;
     final fault = current?.fault;
     final target = current?.targetCartPositionMeters;
+    final site = BalerionColors.of(context);
     final connectionColor = switch (connectionState) {
-      LinkConnectionState.connected => Colors.green,
+      LinkConnectionState.connected => site.neon ? site.good : Colors.green,
       LinkConnectionState.connecting => Colors.orange,
-      LinkConnectionState.disconnected => Colors.red,
+      LinkConnectionState.disconnected => site.neon ? site.red : Colors.red,
     };
     String value(double? v, int decimals, String unit) =>
         v == null ? '—' : '${signedFixed(v, decimals)} $unit';
@@ -197,7 +200,7 @@ class StatusBar extends StatelessWidget {
                         maxLines: 1,
                         softWrap: false,
                         style: _tabularStyle.copyWith(
-                          color: fault == null ? null : Colors.red,
+                          color: fault == null ? null : site.bad,
                           fontWeight: fault == null ? null : FontWeight.bold,
                         ),
                       ),
