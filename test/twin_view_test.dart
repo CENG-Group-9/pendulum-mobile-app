@@ -248,4 +248,42 @@ void main() {
       }
     });
   }
+
+  testWidgets('the phone tilt turns the image and eases back to level', (
+    tester,
+  ) async {
+    Widget view(double tiltDegrees) => MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 400,
+          height: 500,
+          child: TwinView(
+            cartPositionMeters: 0,
+            rodAngleRadians: 0,
+            isDimmed: false,
+            screenTiltDegrees: tiltDegrees,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(view(0));
+    expect(_painter(tester).screenTiltDegrees, 0);
+
+    await tester.pumpWidget(view(12));
+    await tester.pumpAndSettle();
+    expect(_painter(tester).screenTiltDegrees, closeTo(12, 1e-9));
+
+    await tester.pumpWidget(view(60));
+    await tester.pumpAndSettle();
+    expect(
+      _painter(tester).screenTiltDegrees,
+      TwinCamera.maximumScreenTiltDegrees,
+    );
+
+    await tester.pumpWidget(view(0));
+    await tester.pump(TwinView.screenTiltEasing ~/ 2);
+    expect(_painter(tester).screenTiltDegrees, greaterThan(0));
+    await tester.pumpAndSettle();
+    expect(_painter(tester).screenTiltDegrees, closeTo(0, 1e-9));
+  });
 }
