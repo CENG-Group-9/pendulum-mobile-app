@@ -165,4 +165,78 @@ void main() {
       }
     }
   });
+
+  group('screen tilt', () {
+    const level = TwinCamera(
+      canvasSize: _canvas,
+      yawDegrees: 0,
+      pitchDegrees: 0,
+    );
+    const leftEnd = WorldPoint(-0.4, 0.47, 0);
+
+    test('zero tilt leaves every point where it was', () {
+      final tilted = level.withScreenTilt(0);
+      for (final point in TwinCamera.fitPoints) {
+        final a = level.project(point).offset;
+        final b = tilted.project(point).offset;
+        expect((a - b).distance, closeTo(0, 1e-9));
+      }
+    });
+
+    test('positive tilt lowers the right end of the rail on screen', () {
+      final tilted = level.withScreenTilt(15);
+      final right = tilted.project(_railEnd).offset;
+      final left = tilted.project(leftEnd).offset;
+      expect(right.dy, greaterThan(left.dy));
+      final measured = (right - left).direction * 180 / 3.141592653589793;
+      expect(measured, closeTo(15, 0.5));
+    });
+
+    test('negative tilt lowers the left end', () {
+      final tilted = level.withScreenTilt(-15);
+      expect(
+        tilted.project(leftEnd).offset.dy,
+        greaterThan(tilted.project(_railEnd).offset.dy),
+      );
+    });
+
+    test('tilt keeps depths and is clamped', () {
+      final tilted = level.withScreenTilt(90);
+      expect(tilted.screenTiltDegrees, TwinCamera.maximumScreenTiltDegrees);
+      expect(
+        tilted.project(_rodTip).depth,
+        closeTo(level.project(_rodTip).depth, 1e-9),
+      );
+    });
+
+    test('orbit, zoom and resize keep the tilt', () {
+      final tilted = level.withScreenTilt(10);
+      expect(tilted.orbitedBy(deltaYawDegrees: 5).screenTiltDegrees, 10);
+      expect(tilted.withZoom(2).screenTiltDegrees, 10);
+      expect(tilted.withSize(const Size(10, 10)).screenTiltDegrees, 10);
+    });
+
+    for (final size in const [Size(359, 280), Size(600, 300), Size(400, 500)]) {
+      test('the whole rig still fits at full tilt in $size', () {
+        final view = Offset.zero & size;
+        for (final degrees in [
+          TwinCamera.maximumScreenTiltDegrees,
+          -TwinCamera.maximumScreenTiltDegrees,
+        ]) {
+          final camera = TwinCamera(
+            canvasSize: size,
+            screenTiltDegrees: degrees,
+          );
+          for (final point in TwinCamera.fitPoints) {
+            final offset = camera.project(point).offset;
+            expect(
+              view.contains(offset),
+              isTrue,
+              reason: '$offset not in $view',
+            );
+          }
+        }
+      });
+    }
+  });
 }

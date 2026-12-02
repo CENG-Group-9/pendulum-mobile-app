@@ -13,12 +13,19 @@ class TwinView extends StatefulWidget {
     required this.rodAngleRadians,
     this.targetCartPositionMeters,
     required this.isDimmed,
+    this.screenTiltDegrees = 0,
   });
+
+  /// How long the image takes to follow a tilt change, so switching tilt off eases back to level.
+  static const Duration screenTiltEasing = Duration(milliseconds: 200);
 
   final double cartPositionMeters;
   final double rodAngleRadians;
   final double? targetCartPositionMeters;
   final bool isDimmed;
+
+  /// Phone tilt in degrees (positive = right edge down); the rig leans the same way on screen.
+  final double screenTiltDegrees;
 
   @override
   State<TwinView> createState() => _TwinViewState();
@@ -153,18 +160,28 @@ class _TwinViewState extends State<TwinView> {
                     maxWidth: fitSize.width,
                     minHeight: fitSize.height,
                     maxHeight: fitSize.height,
-                    child: CustomPaint(
-                      size: fitSize,
-                      painter: TwinPainter(
-                        cartPositionMeters: widget.cartPositionMeters,
-                        rodAngleRadians: widget.rodAngleRadians,
-                        targetCartPositionMeters:
-                            widget.targetCartPositionMeters,
-                        isDimmed: widget.isDimmed,
-                        neon: dark,
-                        yawDegrees: _camera.yawDegrees,
-                        pitchDegrees: _camera.pitchDegrees,
-                        zoom: _camera.zoom,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween<double>(
+                        end: TwinCamera.clampScreenTiltDegrees(
+                          widget.screenTiltDegrees,
+                        ),
+                      ),
+                      duration: TwinView.screenTiltEasing,
+                      curve: Curves.easeOut,
+                      builder: (context, tiltDegrees, _) => CustomPaint(
+                        size: fitSize,
+                        painter: TwinPainter(
+                          cartPositionMeters: widget.cartPositionMeters,
+                          rodAngleRadians: widget.rodAngleRadians,
+                          targetCartPositionMeters:
+                              widget.targetCartPositionMeters,
+                          isDimmed: widget.isDimmed,
+                          neon: dark,
+                          yawDegrees: _camera.yawDegrees,
+                          pitchDegrees: _camera.pitchDegrees,
+                          zoom: _camera.zoom,
+                          screenTiltDegrees: tiltDegrees,
+                        ),
                       ),
                     ),
                   );

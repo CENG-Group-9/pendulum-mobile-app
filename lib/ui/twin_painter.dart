@@ -421,6 +421,7 @@ class TwinPainter extends CustomPainter {
     this.yawDegrees = TwinCamera.defaultYawDegrees,
     this.pitchDegrees = TwinCamera.defaultPitchDegrees,
     this.zoom = 1,
+    this.screenTiltDegrees = 0,
   });
 
   final double cartPositionMeters;
@@ -435,6 +436,9 @@ class TwinPainter extends CustomPainter {
   final double yawDegrees;
   final double pitchDegrees;
   final double zoom;
+
+  /// Phone tilt shown as a turn of the whole image; see [TwinCamera.screenTiltDegrees].
+  final double screenTiltDegrees;
 
   // Dark theme colours that other widgets and tests refer to.
   /// GT2 belt rubber in the dark theme.
@@ -465,6 +469,7 @@ class TwinPainter extends CustomPainter {
       yawDegrees: yawDegrees,
       pitchDegrees: pitchDegrees,
       zoom: zoom,
+      screenTiltDegrees: screenTiltDegrees,
     );
     final scene = buildTwinScene(
       camera: camera,
@@ -639,7 +644,8 @@ class TwinPainter extends CustomPainter {
       oldDelegate.neon != neon ||
       oldDelegate.yawDegrees != yawDegrees ||
       oldDelegate.pitchDegrees != pitchDegrees ||
-      oldDelegate.zoom != zoom;
+      oldDelegate.zoom != zoom ||
+      oldDelegate.screenTiltDegrees != screenTiltDegrees;
 }
 
 class _Face {
