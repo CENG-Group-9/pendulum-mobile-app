@@ -40,7 +40,8 @@ class ProjectedPoint {
 /// Orbit camera looking at a fixed point of the rig. Yaw turns around the vertical axis
 /// (0 = front view), pitch looks down from above (negative = from below), zoom scales the image.
 /// Screen tilt turns the whole image around the rail centre: positive turns it clockwise on
-/// screen, so the right end of the rail goes down (phone tilt, like a steering lean).
+/// screen, so the right end of the rail goes down (phone tilt, like a steering lean). The rod
+/// keeps to gravity instead: see [TwinCameraBasis.uprightAbout].
 class TwinCamera {
   const TwinCamera({
     required this.canvasSize,
@@ -226,6 +227,9 @@ class TwinCamera {
       forward: forward,
       right: right,
       up: up,
+      levelRight: levelRight,
+      levelUp: levelUp,
+      screenTiltRadians: tilt,
       focalLengthPixels: focal,
       originX: canvasSize.width / 2 - fitBounds.center.dx * focal,
       originY: canvasSize.height / 2 - fitBounds.center.dy * focal,
@@ -269,6 +273,9 @@ class TwinCameraBasis {
     required this.forward,
     required this.right,
     required this.up,
+    required this.levelRight,
+    required this.levelUp,
+    required this.screenTiltRadians,
     required this.focalLengthPixels,
     required this.originX,
     required this.originY,
@@ -278,6 +285,14 @@ class TwinCameraBasis {
   final WorldPoint forward;
   final WorldPoint right;
   final WorldPoint up;
+
+  /// The view axes with no screen tilt: [right] and [up] turned back by [screenTiltRadians]
+  /// about [forward].
+  final WorldPoint levelRight;
+  final WorldPoint levelUp;
+
+  /// Screen tilt of this frame (clamped), in radians; positive turns the image clockwise.
+  final double screenTiltRadians;
 
   /// Focal length (pixels) at which the fitted rig fills the view with a margin; zoom scales it.
   final double focalLengthPixels;
@@ -308,6 +323,65 @@ class TwinCameraBasis {
       ),
       depth,
     );
+  }
+
+  /// The frame for a part that hangs from [anchor] and keeps to gravity, not to the tilted
+  /// rig: the pendulum rod. The screen tilt turns the rig image, but gravity on the phone does
+  /// not turn, so the rod must look exactly as it would with no tilt, only carried along with
+  /// its pivot.
+  ///
+  /// It is this frame with the level view axes and its image origin moved so that [anchor]
+  /// lands where this frame draws it. The camera position, view direction and focal length
+  /// stay, so every point keeps its depth and size, and the image of any part through it is
+  /// its untilted image, scaled to this frame's fit and shifted by one constant offset:
+  /// directions on screen are those at tilt 0, and the anchor (the pivot) stays on the leaning
+  /// cart. With no tilt it is this frame itself.
+  TwinCameraBasis uprightAbout(WorldPoint anchor) {
+    if (screenTiltRadians == 0) return this;
+    final pinned = project(anchor);
+    final x = anchor.x - position.x;
+    final y = anchor.y - position.y;
+    final z = anchor.z - position.z;
+    final scale = focalLengthPixels / pinned.depth;
+    return TwinCameraBasis._(
+      position: position,
+      forward: forward,
+      right: levelRight,
+      up: levelUp,
+      levelRight: levelRight,
+      levelUp: levelUp,
+      screenTiltRadians: 0,
+      focalLengthPixels: focalLengthPixels,
+      originX:
+          pinned.offset.dx -
+          (x * levelRight.x + y * levelRight.y + z * levelRight.z) * scale,
+      originY:
+          pinned.offset.dy +
+          (x * levelUp.x + y * levelUp.y + z * levelUp.z) * scale,
+    );
+  }
+
+  /// The point this frame draws at [pixel] with view depth [depth]: [project] undone.
+  WorldPoint pointAt(Offset pixel, double depth) {
+    // The ray's component along [forward] is 1, so `depth` steps along it reach that depth.
+    final ray = rayThrough(pixel);
+    return WorldPoint(
+      position.x + ray.x * depth,
+      position.y + ray.y * depth,
+      position.z + ray.z * depth,
+    );
+  }
+
+  /// Where a point that keeps to gravity about [anchor] sits for this (tilted) frame: the
+  /// point at the depth of [point] that this frame draws exactly where
+  /// [uprightAbout] ([anchor]) draws [point]. A straight part from [anchor] to [point] drawn
+  /// upright is, seen through this frame, the part from [anchor] to this point, with the
+  /// same depth at every pixel (a straight segment's image and depths are fixed by those of
+  /// its ends). With no tilt it is [point].
+  WorldPoint gravityPoint(WorldPoint anchor, WorldPoint point) {
+    if (screenTiltRadians == 0) return point;
+    final upright = uprightAbout(anchor).project(point);
+    return pointAt(upright.offset, upright.depth);
   }
 
   /// Direction (not normalised) of the ray from the camera through a canvas pixel.

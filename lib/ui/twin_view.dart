@@ -24,7 +24,8 @@ class TwinView extends StatefulWidget {
   final double? targetCartPositionMeters;
   final bool isDimmed;
 
-  /// Phone tilt in degrees (positive = right edge down); the rig leans the same way on screen.
+  /// Phone tilt in degrees (positive = right edge down); the rig leans the same way on screen
+  /// while the rod keeps to gravity, both with the same eased tilt.
   final double screenTiltDegrees;
 
   @override

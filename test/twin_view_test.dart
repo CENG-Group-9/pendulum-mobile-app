@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +36,33 @@ Future<void> _open(WidgetTester tester) => tester.pumpWidget(
     ),
   ),
 );
+
+/// Keeps the centre line of the rod the twin paints (light theme: the rod colour).
+class _RodCanvas implements Canvas {
+  Offset? pivot;
+  Offset? tip;
+
+  @override
+  void drawLine(Offset p1, Offset p2, Paint paint) {
+    if (paint.color.toARGB32() == TwinPalette.light.rod.toARGB32()) {
+      pivot = p1;
+      tip = p2;
+    }
+  }
+
+  @override
+  void drawPath(Path path, Paint paint) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// Screen direction (degrees) of the rod a painter draws on a 400 x 500 canvas.
+double _paintedRodDegrees(TwinPainter painter) {
+  final canvas = _RodCanvas();
+  painter.paint(canvas, const Size(400, 500));
+  return (canvas.tip! - canvas.pivot!).direction * 180 / math.pi;
+}
 
 void main() {
   testWidgets('starts at the default view', (tester) async {
@@ -285,5 +314,42 @@ void main() {
     expect(_painter(tester).screenTiltDegrees, greaterThan(0));
     await tester.pumpAndSettle();
     expect(_painter(tester).screenTiltDegrees, closeTo(0, 1e-9));
+  });
+  testWidgets('the rod keeps to gravity through the whole tilt easing', (
+    tester,
+  ) async {
+    Widget view(double tiltDegrees) => MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 400,
+          height: 500,
+          child: TwinView(
+            cartPositionMeters: 0.2,
+            rodAngleRadians: 0.3,
+            isDimmed: false,
+            screenTiltDegrees: tiltDegrees,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(view(0));
+    final level = _paintedRodDegrees(_painter(tester));
+
+    await tester.pumpWidget(view(20));
+    final seen = <double>{};
+    for (var step = 0; step < 6; step++) {
+      await tester.pump(TwinView.screenTiltEasing ~/ 5);
+      final painter = _painter(tester);
+      seen.add(painter.screenTiltDegrees);
+      // The rig leans by the eased tilt, and the rod, compensated with that same value
+      // inside the painter, keeps its untilted direction at every frame: no twitch.
+      expect(
+        _paintedRodDegrees(painter),
+        closeTo(level, 1e-6),
+        reason: 'tilt ${painter.screenTiltDegrees}',
+      );
+    }
+    expect(seen.length, greaterThan(2));
+    expect(seen.last, closeTo(20, 1e-9));
   });
 }

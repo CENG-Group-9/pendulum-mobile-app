@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -238,5 +239,248 @@ void main() {
         }
       });
     }
+  });
+
+  group('the rod keeps to gravity (upright frame at the pivot)', () {
+    // Plate centre on the cart (rail top + wheels + half the plate), where the rod pivots.
+    const pivotY = 0.47 + 0.024 + 0.003;
+    WorldPoint pivotAt(double cart) => WorldPoint(cart, pivotY, 0.09);
+    WorldPoint tipOf(WorldPoint pivot, double angle) => WorldPoint(
+      pivot.x + 0.33 * math.sin(angle),
+      pivot.y + 0.33 * math.cos(angle),
+      pivot.z,
+    );
+    double degrees(Offset vector) => vector.direction * 180 / math.pi;
+    double between(double a, double b) {
+      final difference = (a - b) % 360;
+      return math.min(difference, 360 - difference);
+    }
+
+    // Screen direction of the rod (pivot to tip) through the upright frame of [camera].
+    double rodDirection(TwinCamera camera, double cart, double angle) {
+      final pivot = pivotAt(cart);
+      final upright = camera.basis().uprightAbout(pivot);
+      return degrees(
+        upright.project(tipOf(pivot, angle)).offset -
+            upright.project(pivot).offset,
+      );
+    }
+
+    // The default view and two other orbits; screen y points down, so straight up is -90.
+    const orbits = [
+      (TwinCamera.defaultYawDegrees, TwinCamera.defaultPitchDegrees),
+      (40.0, 10.0),
+      (150.0, 25.0),
+    ];
+
+    test('a balanced rod points straight up at +-20 degrees of tilt', () {
+      for (final (yaw, pitch) in orbits) {
+        for (final tilt in [20.0, -20.0]) {
+          final camera = TwinCamera(
+            canvasSize: _canvas,
+            yawDegrees: yaw,
+            pitchDegrees: pitch,
+            screenTiltDegrees: tilt,
+          );
+          expect(
+            between(rodDirection(camera, 0, 0), -90),
+            lessThan(0.5),
+            reason: 'yaw $yaw pitch $pitch tilt $tilt',
+          );
+          // Drawn with the rig, the same rod would lean by the whole tilt.
+          final rig = camera.basis();
+          final pivot = pivotAt(0);
+          final leaning = degrees(
+            rig.project(tipOf(pivot, 0)).offset - rig.project(pivot).offset,
+          );
+          expect(between(leaning, -90), closeTo(20, 0.5));
+        }
+      }
+    });
+
+    test('a hanging rod points straight down at +-20 degrees of tilt', () {
+      for (final (yaw, pitch) in orbits) {
+        for (final tilt in [20.0, -20.0]) {
+          final camera = TwinCamera(
+            canvasSize: _canvas,
+            yawDegrees: yaw,
+            pitchDegrees: pitch,
+            screenTiltDegrees: tilt,
+          );
+          expect(
+            between(rodDirection(camera, 0, math.pi), 90),
+            lessThan(0.5),
+            reason: 'yaw $yaw pitch $pitch tilt $tilt',
+          );
+        }
+      }
+    });
+
+    test('any rod keeps its untilted screen direction and image', () {
+      for (final (yaw, pitch) in [...orbits, (-90.0, 30.0), (60.0, 40.0)]) {
+        final level = TwinCamera(
+          canvasSize: _canvas,
+          yawDegrees: yaw,
+          pitchDegrees: pitch,
+        );
+        for (final cart in [-0.42, 0.13, 0.42]) {
+          for (final angle in [0.0, 0.7, math.pi / 2, 2.4, math.pi, -1.2]) {
+            final untilted = rodDirection(level, cart, angle);
+            for (final tilt in [-25.0, -20.0, 7.3, 20.0, 25.0]) {
+              final camera = level.withScreenTilt(tilt);
+              expect(
+                between(rodDirection(camera, cart, angle), untilted),
+                lessThan(1e-9),
+                reason: 'yaw $yaw cart $cart rod $angle tilt $tilt',
+              );
+              // The whole rod image is the untilted one, scaled to the tilted fit and
+              // moved with the pivot: its midpoint too, so it stays straight.
+              final pivot = pivotAt(cart);
+              final tip = tipOf(pivot, angle);
+              final middle = WorldPoint(
+                (pivot.x + tip.x) / 2,
+                (pivot.y + tip.y) / 2,
+                pivot.z,
+              );
+              final levelBasis = level.basis();
+              final upright = camera.basis().uprightAbout(pivot);
+              final scale =
+                  upright.focalLengthPixels / levelBasis.focalLengthPixels;
+              Offset fromPivot(TwinCameraBasis frame, WorldPoint point) =>
+                  frame.project(point).offset - frame.project(pivot).offset;
+              for (final point in [tip, middle]) {
+                final expected = fromPivot(levelBasis, point) * scale;
+                expect(
+                  (fromPivot(upright, point) - expected).distance,
+                  lessThan(1e-9),
+                );
+                expect(
+                  upright.project(point).depth,
+                  closeTo(levelBasis.project(point).depth, 1e-12),
+                );
+              }
+            }
+          }
+        }
+      }
+    });
+
+    test('the rod pivots where the leaning cart puts it', () {
+      for (final tilt in [-25.0, 20.0]) {
+        final basis = TwinCamera(
+          canvasSize: _canvas,
+          screenTiltDegrees: tilt,
+        ).basis();
+        for (final cart in [-0.42, 0.0, 0.42]) {
+          final pivot = pivotAt(cart);
+          final upright = basis.uprightAbout(pivot);
+          expect(
+            (upright.project(pivot).offset - basis.project(pivot).offset)
+                .distance,
+            lessThan(1e-9),
+          );
+        }
+      }
+    });
+
+    test('pointAt undoes project', () {
+      final basis = const TwinCamera(
+        canvasSize: _canvas,
+        yawDegrees: 70,
+        pitchDegrees: 35,
+        screenTiltDegrees: -18,
+      ).basis();
+      for (final point in [
+        pivotAt(0.3),
+        const WorldPoint(-0.5, 0.1, -0.2),
+        const WorldPoint(0.4, 0.8, 0.3),
+      ]) {
+        final projected = basis.project(point);
+        final back = basis.pointAt(projected.offset, projected.depth);
+        expect((back - point).dot(back - point), lessThan(1e-24));
+      }
+    });
+
+    // The paint order places the tilted rod at the segment from the pivot to gravityPoint:
+    // it must lie exactly under the drawn rod with the real rod's depth at every pixel, and
+    // stay about one rod long, at every orbit and tilt.
+    test('the gravity rod lies under the drawn rod with the real depths', () {
+      var worstStretch = 0.0;
+      for (var yaw = -180.0; yaw < 180; yaw += 15) {
+        for (var pitch = -10.0; pitch <= 80; pitch += 15) {
+          for (final tilt in [-25.0, -9.0, 14.0, 25.0]) {
+            final basis = TwinCamera(
+              canvasSize: _canvas,
+              yawDegrees: yaw,
+              pitchDegrees: pitch,
+              screenTiltDegrees: tilt,
+            ).basis();
+            for (final cart in [-0.42, 0.42]) {
+              final pivot = pivotAt(cart);
+              final upright = basis.uprightAbout(pivot);
+              for (final angle in [0.0, -1.4, 2.4, math.pi]) {
+                final tip = tipOf(pivot, angle);
+                final placed = basis.gravityPoint(pivot, tip);
+                final reason = 'yaw $yaw pitch $pitch tilt $tilt rod $angle';
+                final drawnTip = upright.project(tip);
+                final seenTip = basis.project(placed);
+                expect(
+                  (seenTip.offset - drawnTip.offset).distance,
+                  lessThan(1e-9),
+                  reason: reason,
+                );
+                expect(seenTip.depth, closeTo(drawnTip.depth, 1e-12));
+                // Every point along it: where the rig camera sees it, the drawn rod has a
+                // point of the same depth.
+                final pivotDepth = basis.depthOf(pivot);
+                for (final along in [0.2, 0.5, 0.8]) {
+                  final point = WorldPoint(
+                    pivot.x + (placed.x - pivot.x) * along,
+                    pivot.y + (placed.y - pivot.y) * along,
+                    pivot.z + (placed.z - pivot.z) * along,
+                  );
+                  final seen = basis.project(point);
+                  final onRod =
+                      (seen.depth - pivotDepth) / (drawnTip.depth - pivotDepth);
+                  final drawn = upright.project(
+                    WorldPoint(
+                      pivot.x + (tip.x - pivot.x) * onRod,
+                      pivot.y + (tip.y - pivot.y) * onRod,
+                      pivot.z,
+                    ),
+                  );
+                  expect(
+                    (seen.offset - drawn.offset).distance,
+                    lessThan(1e-6),
+                    reason: '$reason at $along',
+                  );
+                }
+                final reach = placed - pivot;
+                final stretch = (math.sqrt(reach.dot(reach)) / 0.33 - 1).abs();
+                worstStretch = math.max(worstStretch, stretch);
+              }
+            }
+          }
+        }
+      }
+      // A turn about the view axis keeps the length; perspective changes it a little.
+      expect(worstStretch, lessThan(0.15));
+    });
+
+    test('with no tilt the gravity rod is the rod itself', () {
+      final basis = const TwinCamera(canvasSize: _canvas).basis();
+      final pivot = pivotAt(0.2);
+      final tip = tipOf(pivot, 0.9);
+      expect(identical(basis.gravityPoint(pivot, tip), tip), isTrue);
+    });
+
+    test('with no tilt the upright frame is the rig frame itself', () {
+      final basis = const TwinCamera(canvasSize: _canvas).basis();
+      expect(identical(basis.uprightAbout(pivotAt(0.2)), basis), isTrue);
+      final eased = const TwinCamera(canvasSize: _canvas)
+          .withScreenTilt(0)
+          .basis();
+      expect(identical(eased.uprightAbout(pivotAt(-0.3)), eased), isTrue);
+    });
   });
 }

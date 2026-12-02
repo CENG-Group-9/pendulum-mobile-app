@@ -223,6 +223,7 @@ class TwinSceneObject {
     required this.faceCount,
     required this.decals,
     this.drawAfter,
+    this.lineSamples,
   });
 
   final String id;
@@ -262,6 +263,11 @@ class TwinSceneObject {
 
   /// The part that must always be painted before this one (the rod for its pivot hub).
   final String? drawAfter;
+
+  /// For a line drawn in another frame than the rig (the rod with the screen tilted): points
+  /// along it, each where the rig camera sees the line at that point's depth. Parts that
+  /// overlap it are ordered by rays to these points, not by planes between bounds.
+  final List<WorldPoint>? lineSamples;
   final void Function(Canvas canvas) _painter;
 
   void paint(Canvas canvas) => _painter(canvas);
@@ -269,10 +275,18 @@ class TwinSceneObject {
 
 /// The rig for one camera, in paint order (far to near).
 class TwinScene {
-  const TwinScene(this.objects, this.cameraPosition);
+  const TwinScene(
+    this.objects,
+    this.cameraPosition, {
+    this.yieldedToRod = const {},
+  });
 
   final List<TwinSceneObject> objects;
   final WorldPoint cameraPosition;
+
+  /// Parts whose order against the tilted rod was given up to break a cycle with the rig
+  /// (see `_breakCycle`): the rod may be painted on the wrong side of these.
+  final Set<String> yieldedToRod;
 
   int get faceCount =>
       objects.fold(0, (total, object) => total + object.faceCount);
@@ -364,6 +378,16 @@ Color twinDimmedColor(
   )!.withValues(alpha: color.a);
 }
 
+/// Points along the tilted rod, both ends included, that order it against the parts it
+/// overlaps. The pivot end orders it against the encoder behind the pivot hub.
+const int _rodSampleCount = 32;
+
+WorldPoint _lerp(WorldPoint from, WorldPoint to, double t) => WorldPoint(
+  from.x + (to.x - from.x) * t,
+  from.y + (to.y - from.y) * t,
+  from.z + (to.z - from.z) * t,
+);
+
 const int _cylinderSides = 16;
 final List<double> _rimSin = [
   for (var index = 0; index <= _cylinderSides; index++)
@@ -403,9 +427,11 @@ TwinScene buildTwinScene({
         ? null
         : _onRail(targetCartPositionMeters),
   );
+  final yielded = <String>{};
   return TwinScene(
-    _orderObjects(builder.objects, builder.basis.position),
+    _orderObjects(builder.objects, builder.basis.position, yielded),
     builder.basis.position,
+    yieldedToRod: yielded,
   );
 }
 
@@ -437,7 +463,8 @@ class TwinPainter extends CustomPainter {
   final double pitchDegrees;
   final double zoom;
 
-  /// Phone tilt shown as a turn of the whole image; see [TwinCamera.screenTiltDegrees].
+  /// Phone tilt shown as a turn of the rig image; see [TwinCamera.screenTiltDegrees]. The rod
+  /// keeps to gravity: it looks as with no tilt, pivoting on the leaning cart.
   final double screenTiltDegrees;
 
   // Dark theme colours that other widgets and tests refer to.
@@ -589,10 +616,16 @@ class TwinPainter extends CustomPainter {
       _cartPlateCentreY,
       pivotOffsetFromRailMeters,
     );
-    final tip = WorldPoint(
-      pivot.x + rodLengthMeters * math.sin(rodAngleRadians),
-      pivot.y + rodLengthMeters * math.cos(rodAngleRadians),
-      pivot.z,
+    // The rod keeps to gravity while the rig image turns by the screen tilt: its shadow is
+    // cast by the rod as the rig camera sees it drawn (see [TwinCameraBasis.gravityPoint]),
+    // the same rod the paint order uses.
+    final tip = basis.gravityPoint(
+      pivot,
+      WorldPoint(
+        pivot.x + rodLengthMeters * math.sin(rodAngleRadians),
+        pivot.y + rodLengthMeters * math.cos(rodAngleRadians),
+        pivot.z,
+      ),
     );
     WorldPoint onFloor(WorldPoint point) =>
         WorldPoint(point.x + 0.3 * point.y, 0.001, point.z - 0.2 * point.y);
@@ -789,6 +822,7 @@ class _SceneBuilder {
     List<Offset>? projectedCorners,
     List<String> decals = const [],
     String? drawAfter,
+    List<WorldPoint>? lineSamples,
   }) {
     final corners =
         projectedCorners ??
@@ -817,6 +851,7 @@ class _SceneBuilder {
         faceCount: faceCount,
         decals: decals,
         drawAfter: drawAfter,
+        lineSamples: lineSamples,
       ),
     );
   }
@@ -982,7 +1017,10 @@ class _SceneBuilder {
     );
   }
 
-  /// A thin straight part drawn as a stroke along its centre line (belt run, rod).
+  /// A thin straight part drawn as a stroke along its centre line (belt run, rod). [frame]
+  /// draws it instead of the rig frame (the rod keeps to gravity; see
+  /// [TwinCameraBasis.uprightAbout]); [projectedCorners] then gives its outline on the canvas
+  /// and [lineSamples] its depth (see [TwinSceneObject.lineSamples]).
   void strip(
     String id,
     TwinBounds bounds,
@@ -997,12 +1035,17 @@ class _SceneBuilder {
     StrokeCap cap = StrokeCap.butt,
     bool joinsAtStart = false,
     bool joinsAtEnd = false,
+    TwinCameraBasis? frame,
+    List<Offset>? projectedCorners,
+    List<WorldPoint>? lineSamples,
   }) {
-    final first = basis.project(start);
-    final second = basis.project(end);
+    final projection = frame ?? basis;
+    final first = projection.project(start);
+    final second = projection.project(end);
     final pixels = math.max(
       minimumPixels,
-      widthMeters * basis.pixelsPerMeterAt((first.depth + second.depth) / 2),
+      widthMeters *
+          projection.pixelsPerMeterAt((first.depth + second.depth) / 2),
     );
     var from = first.offset;
     var to = second.offset;
@@ -1025,6 +1068,8 @@ class _SceneBuilder {
       id: id,
       bounds: bounds,
       margin: extent,
+      projectedCorners: projectedCorners,
+      lineSamples: lineSamples,
       faceCount: 1 + (outline == null ? 0 : 1) + (topHighlight == null ? 0 : 1),
       painter: (canvas) {
         _line.strokeCap = cap;
@@ -1045,6 +1090,23 @@ class _SceneBuilder {
           canvas.drawLine(from + highlightOffset, to + highlightOffset, _line);
         }
       },
+    );
+  }
+
+  /// Bounds of the rod from [pivot] to [tip], widened by its radius.
+  static TwinBounds _rodBounds(WorldPoint pivot, WorldPoint tip) {
+    const rodRadius = rodDiameterMeters / 2;
+    return TwinBounds(
+      WorldPoint(
+        math.min(pivot.x, tip.x) - rodRadius,
+        math.min(pivot.y, tip.y) - rodRadius,
+        math.min(pivot.z, tip.z) - rodRadius,
+      ),
+      WorldPoint(
+        math.max(pivot.x, tip.x) + rodRadius,
+        math.max(pivot.y, tip.y) + rodRadius,
+        math.max(pivot.z, tip.z) + rodRadius,
+      ),
     );
   }
 
@@ -1454,21 +1516,32 @@ class _SceneBuilder {
       pivot.y + rodLengthMeters * math.cos(rodAngleRadians),
       pivot.z,
     );
-    const rodRadius = rodDiameterMeters / 2;
+    // The rod keeps to gravity: with the screen tilted it is drawn through the upright frame
+    // pinned at the pivot, so it looks exactly as with no tilt (balanced = straight up,
+    // hanging = straight down) while its pivot leans with the cart.
+    final upright = basis.uprightAbout(pivot);
+    var placedTip = tip;
+    List<Offset>? rodOutline;
+    List<WorldPoint>? rodSamples;
+    if (!identical(upright, basis)) {
+      // For the paint order the rod is the segment the rig camera sees exactly on the drawn
+      // rod with the real rod's depth at every pixel (see [TwinCameraBasis.gravityPoint]): it
+      // runs from the pivot to the point at the tip's depth on the ray through the drawn tip.
+      // It is defined for every camera and tilt and moves smoothly with the tilt. It leaves
+      // the hinge plane (from the side by up to the rod length times the sine of the tilt),
+      // so its bounds can cut into the cart and stand bounds, where no plane separates them;
+      // parts it overlaps on the canvas are ordered by rays to points along it instead (see
+      // [_orderAgainstLine]). Its outline on the canvas is the drawn line itself.
+      placedTip = basis.gravityPoint(pivot, tip);
+      rodOutline = [basis.project(pivot).offset, upright.project(tip).offset];
+      rodSamples = [
+        for (var index = 0; index < _rodSampleCount; index++)
+          _lerp(pivot, placedTip, index / (_rodSampleCount - 1)),
+      ];
+    }
     strip(
       'rod',
-      TwinBounds(
-        WorldPoint(
-          math.min(pivot.x, tip.x) - rodRadius,
-          math.min(pivot.y, tip.y) - rodRadius,
-          pivot.z - rodRadius,
-        ),
-        WorldPoint(
-          math.max(pivot.x, tip.x) + rodRadius,
-          math.max(pivot.y, tip.y) + rodRadius,
-          pivot.z + rodRadius,
-        ),
-      ),
+      _rodBounds(pivot, placedTip),
       pivot,
       tip,
       rodDiameterMeters,
@@ -1477,6 +1550,9 @@ class _SceneBuilder {
       outline: _dim(p.rodOutline),
       outlinePixels: p.rodOutlinePixels,
       cap: StrokeCap.round,
+      frame: upright,
+      projectedCorners: rodOutline,
+      lineSamples: rodSamples,
     );
     cylinder('hub', pivot, _hubRadius, _hubThickness, p.hub, drawAfter: 'rod');
   }
@@ -1582,12 +1658,36 @@ int _separate(TwinBounds a, TwinBounds b, WorldPoint camera) {
   return result;
 }
 
+/// Which of a line through [samples] (see [TwinSceneObject.lineSamples]) and a part with
+/// [other] bounds is painted first: -1 for the line, 1 for the part, 0 when no ray from the
+/// camera to a sample meets the part or the rays are split evenly. Each ray to a sample that
+/// meets the part votes: the part is nearer at that pixel if the ray enters it before the
+/// sample. The line is thin, so where it is drawn over the part these rays are the pixels.
+int _orderAgainstLine(
+  List<WorldPoint> samples,
+  TwinBounds other,
+  WorldPoint camera,
+) {
+  var votes = 0;
+  for (final sample in samples) {
+    // The ray reaches the sample at parameter 1.
+    final entry = other.rayEntry(camera, sample - camera);
+    if (entry == null) continue;
+    // Nearer part: the line goes first.
+    votes += entry < 1 ? -1 : 1;
+  }
+  return votes.sign;
+}
+
 class _Edge {
-  _Edge(this.first, this.second, this.weight);
+  _Edge(this.first, this.second, this.weight, {this.byLine = false});
 
   final int first;
   final int second;
   final double weight;
+
+  /// Whether this edge orders a line drawn in another frame (the tilted rod) against a part.
+  final bool byLine;
   bool removed = false;
 }
 
@@ -1596,13 +1696,14 @@ class _Edge {
 List<TwinSceneObject> _orderObjects(
   List<TwinSceneObject> objects,
   WorldPoint camera,
+  Set<String> yieldedToLine,
 ) {
   final count = objects.length;
   final later = List.generate(count, (_) => <_Edge>[]);
   final earlier = List.generate(count, (_) => <_Edge>[]);
   final waiting = List.filled(count, 0);
-  void addEdge(int first, int second, double weight) {
-    final edge = _Edge(first, second, weight);
+  void addEdge(int first, int second, double weight, {bool byLine = false}) {
+    final edge = _Edge(first, second, weight, byLine: byLine);
     later[first].add(edge);
     earlier[second].add(edge);
     waiting[second]++;
@@ -1622,11 +1723,20 @@ List<TwinSceneObject> _orderObjects(
       }
       final overlap = a.screenOverlap(b);
       if (overlap <= 0) continue;
-      final order = _separate(a.bounds, b.bounds, camera);
+      final aSamples = a.lineSamples;
+      final bSamples = b.lineSamples;
+      var order = 0;
+      if (aSamples != null) {
+        order = _orderAgainstLine(aSamples, b.bounds, camera);
+      } else if (bSamples != null) {
+        order = -_orderAgainstLine(bSamples, a.bounds, camera);
+      }
+      if (order == 0) order = _separate(a.bounds, b.bounds, camera);
+      final byLine = aSamples != null || bSamples != null;
       if (order < 0) {
-        addEdge(i, j, overlap);
+        addEdge(i, j, overlap, byLine: byLine);
       } else if (order > 0) {
-        addEdge(j, i, overlap);
+        addEdge(j, i, overlap, byLine: byLine);
       }
     }
   }
@@ -1642,7 +1752,13 @@ List<TwinSceneObject> _orderObjects(
       // Every remaining part waits for another one: there is a cycle. Cycles run through
       // pairs whose footprints barely overlap (parts that touch), so drop the shallowest
       // edge of the cycle and carry on.
-      _breakCycle(count, placed, earlier, waiting);
+      final dropped = _breakCycle(count, placed, earlier, waiting);
+      if (dropped.byLine) {
+        final first = objects[dropped.first];
+        yieldedToLine.add(
+          first.lineSamples == null ? first.id : objects[dropped.second].id,
+        );
+      }
       continue;
     }
     placed[next] = true;
@@ -1654,7 +1770,8 @@ List<TwinSceneObject> _orderObjects(
   return result;
 }
 
-void _breakCycle(
+/// Drops one edge of a cycle among the parts not placed yet and returns it.
+_Edge _breakCycle(
   int count,
   List<bool> placed,
   List<List<_Edge>> earlier,
@@ -1673,10 +1790,17 @@ void _breakCycle(
     node = edge.first;
   }
   final cycle = path.sublist(seenAt[node]!);
-  var lightest = cycle.first;
-  for (final edge in cycle) {
+  // The tilted rod keeps to gravity, not to the rig, so it can pass in front of one part
+  // while its pivot end (and the hub painted over it) is behind another, and close a cycle
+  // with rig parts. Then the lightest edge of the rod goes, so the rig keeps the order it
+  // has with no tilt.
+  final byLine = cycle.where((edge) => edge.byLine);
+  final candidates = byLine.isEmpty ? cycle : byLine;
+  var lightest = candidates.first;
+  for (final edge in candidates) {
     if (edge.weight < lightest.weight) lightest = edge;
   }
   lightest.removed = true;
   waiting[lightest.second]--;
+  return lightest;
 }
