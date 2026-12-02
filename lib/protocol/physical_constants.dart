@@ -12,6 +12,14 @@ const double railTopHeightMeters = 0.47;
 const double pivotOffsetFromRailMeters = 0.09;
 const double rodDiameterMeters = 0.006;
 
-const String esp32WebSocketUrl = 'ws://192.168.4.1:80/ws';
+/// Address of the ESP32 access point; the WebSocket link connects here.
+const String defaultEsp32WebSocketUrl = 'ws://192.168.4.1:80/ws';
+
+/// URL the app connects to: [defaultEsp32WebSocketUrl] unless a build overrides it, e.g. to test
+/// against the fake ESP32 on a PC: `flutter run --dart-define=ESP32_URL=ws://<pc-ip>:8090/ws`.
+const String esp32WebSocketUrl = String.fromEnvironment(
+  'ESP32_URL',
+  defaultValue: defaultEsp32WebSocketUrl,
+);
 const Duration heartbeatInterval = Duration(milliseconds: 200);
 const Duration setTargetInterval = Duration(milliseconds: 50);
