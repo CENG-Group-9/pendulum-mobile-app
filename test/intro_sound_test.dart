@@ -1,5 +1,7 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Theme, ThemeData;
 import 'package:pendulum_mobile_app/ui/intro/balerion_intro.dart';
 import 'package:pendulum_mobile_app/ui/intro/intro_particles.dart';
 import 'package:pendulum_mobile_app/ui/intro/intro_sound.dart';
@@ -83,39 +85,46 @@ void main() {
     expect(byName['wildfire']!.volume, 0.8);
   });
 
-  testWidgets('starts once, cues fire once on the intro clock, fade then dispose at the end', (
+  testWidgets(
+    'starts once, cues fire once on the intro clock, fade then dispose at the end',
+    (tester) async {
+      final sound = FakeSound();
+      await tester.pumpWidget(host(sound));
+      expect(sound.starts, 1);
+
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.firedAt.keys.toSet(), {'ambience'});
+
+      await tester.pump(const Duration(milliseconds: 600)); // t = 0.7
+      expect(sound.firedAt.keys.toSet(), {'ambience', 'wing'});
+      expect(sound.firedAt['wing']!, greaterThanOrEqualTo(kPass0));
+      expect(sound.firedAt['wing']!, lessThan(kPass0 + 0.2));
+
+      await tester.pump(
+        const Duration(milliseconds: 4000),
+      ); // t = 4.7, every cue is due
+      expect(sound.firedAt.length, 7);
+      expect(sound.fireCount.values.every((n) => n == 1), isTrue);
+      expect(sound.disposes, 0);
+
+      await tester.pump(
+        const Duration(milliseconds: 1000),
+      ); // t = 5.7 > kEnd: fade begins
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(sound.gains, isNotEmpty);
+      expect(sound.lastGain, lessThan(1));
+      expect(sound.disposes, 0);
+
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.disposes, 1);
+      expect(find.byType(BalerionIntro), findsNothing);
+    },
+  );
+
+  testWidgets('early end (app hidden) cuts the sound at once, no more cues', (
     tester,
   ) async {
-    final sound = FakeSound();
-    await tester.pumpWidget(host(sound));
-    expect(sound.starts, 1);
-
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(sound.firedAt.keys.toSet(), {'ambience'});
-
-    await tester.pump(const Duration(milliseconds: 600)); // t = 0.7
-    expect(sound.firedAt.keys.toSet(), {'ambience', 'wing'});
-    expect(sound.firedAt['wing']!, greaterThanOrEqualTo(kPass0));
-    expect(sound.firedAt['wing']!, lessThan(kPass0 + 0.2));
-
-    await tester.pump(const Duration(milliseconds: 4000)); // t = 4.7, every cue is due
-    expect(sound.firedAt.length, 7);
-    expect(sound.fireCount.values.every((n) => n == 1), isTrue);
-    expect(sound.disposes, 0);
-
-    await tester.pump(const Duration(milliseconds: 1000)); // t = 5.7 > kEnd: fade begins
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(sound.gains, isNotEmpty);
-    expect(sound.lastGain, lessThan(1));
-    expect(sound.disposes, 0);
-
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(sound.disposes, 1);
-    expect(find.byType(BalerionIntro), findsNothing);
-  });
-
-  testWidgets('early end (app hidden) cuts the sound at once, no more cues', (tester) async {
     final sound = FakeSound();
     await tester.pumpWidget(host(sound));
     await tester.pump(const Duration(milliseconds: 1000));
@@ -159,4 +168,26 @@ void main() {
     expect(find.byType(BalerionIntro), findsNothing);
     expect(sound.disposes, 1);
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('after the intro the system bars match the $brightness theme', (
+      tester,
+    ) async {
+      final theme = ThemeData(brightness: brightness);
+      await tester.pumpWidget(Theme(data: theme, child: host(FakeSound())));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 6000));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(BalerionIntro), findsNothing);
+      final style = SystemChrome.latestStyle;
+      expect(style, appSystemBarsFor(theme));
+      final light = brightness == Brightness.light;
+      expect(
+        style?.statusBarIconBrightness,
+        light ? Brightness.dark : Brightness.light,
+      );
+      expect(style?.systemNavigationBarColor, theme.scaffoldBackgroundColor);
+    });
+  }
 }

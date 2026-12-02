@@ -69,8 +69,8 @@ class TwinCamera {
   static const List<WorldPoint> fitPoints = [
     WorldPoint(-railTotalLengthMeters / 2, railTopHeightMeters, 0),
     WorldPoint(railTotalLengthMeters / 2, railTopHeightMeters, 0),
-    WorldPoint(-0.545, 0.478, 0),
-    WorldPoint(0.545, 0.478, 0),
+    WorldPoint(-0.545, 0.4805, 0),
+    WorldPoint(0.545, 0.4805, 0),
     WorldPoint(-0.385, 0, -0.12),
     WorldPoint(-0.385, 0, 0.12),
     WorldPoint(-0.335, 0, -0.12),
@@ -97,10 +97,10 @@ class TwinCamera {
 
   static Rect _computeFitBounds() {
     const reference = TwinCamera(canvasSize: Size(1, 1));
-    final forward = reference._forward;
-    final right = reference._right;
-    final up = right.cross(forward);
     final cameraPosition = reference.position;
+    final forward = (lookAtPoint - cameraPosition).normalized();
+    final right = forward.cross(const WorldPoint(0, 1, 0)).normalized();
+    final up = right.cross(forward);
     var left = double.infinity;
     var top = double.infinity;
     var rightEdge = -double.infinity;
@@ -170,42 +170,93 @@ class TwinCamera {
     );
   }
 
-  WorldPoint get _forward => (lookAtPoint - position).normalized();
-
-  WorldPoint get _right =>
-      _forward.cross(const WorldPoint(0, 1, 0)).normalized();
-
-  /// Focal length (pixels) at which the fitted rig fills the view with a margin, for any
-  /// aspect ratio; zoom scales it.
-  double get _focalLengthPixels {
+  /// The camera frame for this orientation and canvas, computed once. Projecting many points
+  /// through the basis skips the trigonometry that [project] repeats for every call.
+  TwinCameraBasis basis() {
+    final cameraPosition = position;
+    final forward = (lookAtPoint - cameraPosition).normalized();
+    final right = forward.cross(const WorldPoint(0, 1, 0)).normalized();
+    final up = right.cross(forward);
     final usable = 1 - 2 * fitMarginFraction;
-    final fit = math.min(
-      canvasSize.width * usable / _fitBounds.width,
-      canvasSize.height * usable / _fitBounds.height,
+    final focal =
+        math.min(
+          canvasSize.width * usable / _fitBounds.width,
+          canvasSize.height * usable / _fitBounds.height,
+        ) *
+        zoom;
+    return TwinCameraBasis._(
+      position: cameraPosition,
+      forward: forward,
+      right: right,
+      up: up,
+      focalLengthPixels: focal,
+      originX: canvasSize.width / 2 - _fitBounds.center.dx * focal,
+      originY: canvasSize.height / 2 - _fitBounds.center.dy * focal,
     );
-    return fit * zoom;
   }
 
   /// Pixels covered by one metre at the given depth.
-  double pixelsPerMeterAt(double depth) => _focalLengthPixels / depth;
+  double pixelsPerMeterAt(double depth) => basis().pixelsPerMeterAt(depth);
+
+  ProjectedPoint project(WorldPoint point) => basis().project(point);
+}
+
+/// One frame of a [TwinCamera]: position, view axes and focal length.
+class TwinCameraBasis {
+  const TwinCameraBasis._({
+    required this.position,
+    required this.forward,
+    required this.right,
+    required this.up,
+    required this.focalLengthPixels,
+    required this.originX,
+    required this.originY,
+  });
+
+  final WorldPoint position;
+  final WorldPoint forward;
+  final WorldPoint right;
+  final WorldPoint up;
+
+  /// Focal length (pixels) at which the fitted rig fills the view with a margin; zoom scales it.
+  final double focalLengthPixels;
+
+  /// Where a point straight ahead of the camera lands on the canvas.
+  final double originX;
+  final double originY;
+
+  /// Pixels covered by one metre at the given depth.
+  double pixelsPerMeterAt(double depth) => focalLengthPixels / depth;
+
+  /// Distance of [point] along the view direction (larger = farther).
+  double depthOf(WorldPoint point) =>
+      (point.x - position.x) * forward.x +
+      (point.y - position.y) * forward.y +
+      (point.z - position.z) * forward.z;
 
   ProjectedPoint project(WorldPoint point) {
-    final forward = _forward;
-    final right = _right;
-    final up = right.cross(forward);
-    final relative = point - position;
-    final depth = relative.dot(forward);
-    final scale = _focalLengthPixels / depth;
+    final x = point.x - position.x;
+    final y = point.y - position.y;
+    final z = point.z - position.z;
+    final depth = x * forward.x + y * forward.y + z * forward.z;
+    final scale = focalLengthPixels / depth;
     return ProjectedPoint(
       Offset(
-        canvasSize.width / 2 +
-            (relative.dot(right) * scale -
-                _fitBounds.center.dx * _focalLengthPixels),
-        canvasSize.height / 2 -
-            (relative.dot(up) * scale +
-                _fitBounds.center.dy * _focalLengthPixels),
+        originX + (x * right.x + y * right.y + z * right.z) * scale,
+        originY - (x * up.x + y * up.y + z * up.z) * scale,
       ),
       depth,
+    );
+  }
+
+  /// Direction (not normalised) of the ray from the camera through a canvas pixel.
+  WorldPoint rayThrough(Offset pixel) {
+    final u = (pixel.dx - originX) / focalLengthPixels;
+    final v = (originY - pixel.dy) / focalLengthPixels;
+    return WorldPoint(
+      forward.x + right.x * u + up.x * v,
+      forward.y + right.y * u + up.y * v,
+      forward.z + right.z * u + up.z * v,
     );
   }
 }

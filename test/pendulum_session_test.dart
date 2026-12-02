@@ -1188,28 +1188,59 @@ void main() {
       harness.finish();
     });
 
-    testWidgets('lifecycle paused then resumed re-arms auto-on', (
+    testWidgets(
+      'lifecycle paused then resumed keeps tilt off until switched on',
+      (tester) async {
+        final harness = Harness(tester);
+        await harness.startConnected();
+        await harness.emitRoll(0);
+        expect(harness.session.tiltEnabled, isTrue);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        expect(harness.session.tiltEnabled, isFalse);
+        expect(
+          harness.session.feedback?.message,
+          'Tilt released: app in background',
+        );
+        // Fresh telemetry while in the background does not switch it on.
+        harness.link.emitTelemetry(PendulumMode.stabilize);
+        await tester.pump();
+        expect(harness.session.tiltEnabled, isFalse);
+
+        // Back in the app it stays released: the phone may be held at any roll now.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        harness.link.emitTelemetry(PendulumMode.stabilize);
+        await tester.pump();
+        await harness.emitRoll(0);
+        expect(harness.session.tiltEnabled, isFalse);
+        harness.link.sent.clear();
+        await harness.run(300);
+        expect(harness.link.setTargets, isEmpty);
+
+        harness.session.setTiltControl(true);
+        expect(harness.session.tiltEnabled, isTrue);
+        harness.finish();
+      },
+    );
+
+    testWidgets('after a background trip a reconnect still re-arms auto-on', (
       tester,
     ) async {
       final harness = Harness(tester);
       await harness.startConnected();
       await harness.emitRoll(0);
-      expect(harness.session.tiltEnabled, isTrue);
-
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      expect(harness.session.tiltEnabled, isFalse);
-      expect(
-        harness.session.feedback?.message,
-        'Tilt released: app in background',
-      );
-      // Fresh telemetry while in the background does not switch it on.
-      harness.link.emitTelemetry(PendulumMode.stabilize);
-      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       expect(harness.session.tiltEnabled, isFalse);
 
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      harness.link.setState(LinkConnectionState.disconnected);
+      await tester.pump();
+      harness.link.setState(LinkConnectionState.connected);
       harness.link.emitTelemetry(PendulumMode.stabilize);
       await tester.pump();
+      await harness.emitRoll(0);
       expect(harness.session.tiltEnabled, isTrue);
       harness.finish();
     });
@@ -2219,4 +2250,409 @@ void main() {
       harness.finish();
     });
   });
+
+  group('audit round: e-stop, swing-up gating, tilt, drive', () {
+    testWidgets('a rejected e-stop ack is not a confirmation', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected();
+      harness.session.emergencyStop();
+      final id = harness.link.emergencyStops.first.id;
+      harness.link.emitAck(id, accepted: false);
+      await tester.pump();
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.rejected);
+      // No more retries, everything stays blocked until Stop.
+      final sends = harness.link.emergencyStops.length;
+      await harness.run(600);
+      expect(harness.link.emergencyStops.length, sends);
+      expect(harness.session.canMoveCart, isFalse);
+      expect(
+        harness.session.blockedReason(ControlAction.swingUp),
+        'Press Stop first',
+      );
+      harness.finish();
+    });
+
+    testWidgets('a rejected late ack does not confirm a failed e-stop', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.emergencyStop();
+      await harness.run(3000, unknownMode: true);
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      harness.link.emitAck(
+        harness.link.emergencyStops.last.id,
+        accepted: false,
+      );
+      await tester.pump();
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      expect(harness.session.feedback?.status, CommandFeedbackStatus.rejected);
+      harness.finish();
+    });
+
+    testWidgets('a pending e-stop is not replayed on another link', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected();
+      final first = harness.link;
+      first.setState(LinkConnectionState.disconnected);
+      await tester.pump();
+      harness.session.emergencyStop();
+      expect(harness.session.emergencyStopState, EmergencyStopState.pending);
+
+      await harness.session.selectLink(LinkKind.esp32);
+      await tester.pump();
+      final second = harness.link;
+      expect(second, isNot(same(first)));
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      expect(harness.session.feedback?.label, emergencyStopLabel);
+      expect(
+        harness.session.feedback?.status,
+        CommandFeedbackStatus.unconfirmed,
+      );
+
+      second.setState(LinkConnectionState.connected);
+      second.emitTelemetry(PendulumMode.idle);
+      await tester.pump();
+      await harness.run(600, mode: PendulumMode.idle);
+      expect(second.emergencyStops, isEmpty);
+      // Still blocked until Stop on the new link.
+      expect(harness.session.canMoveCart, isFalse);
+      harness.session.stop();
+      expect(second.sent.last.kind, CommandKind.idle);
+      expect(harness.session.emergencyStopState, EmergencyStopState.none);
+      harness.finish();
+    });
+
+    testWidgets('a new e-stop after a link switch gets all its retries', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected();
+      harness.session.emergencyStop();
+      await harness.run(1000);
+      await harness.session.selectLink(LinkKind.esp32);
+      harness.link.setState(LinkConnectionState.connected);
+      harness.link.emitTelemetry(PendulumMode.idle);
+      await tester.pump();
+      harness.session.stop();
+      harness.session.emergencyStop();
+      await harness.run(3000, mode: PendulumMode.idle);
+      expect(
+        harness.link.emergencyStops.length,
+        PendulumSession.emergencyMaxAttempts,
+      );
+      harness.finish();
+    });
+
+    testWidgets(
+      'telemetry showing emergency_stop confirms an un-acked e-stop',
+      (tester) async {
+        final harness = Harness(tester);
+        await harness.startConnected(mode: PendulumMode.idle);
+        harness.session.emergencyStop();
+        await harness.run(300, mode: PendulumMode.idle);
+        expect(harness.session.emergencyStopState, EmergencyStopState.pending);
+        await harness.run(50, mode: PendulumMode.emergencyStop);
+        expect(
+          harness.session.emergencyStopState,
+          EmergencyStopState.acknowledged,
+        );
+        expect(
+          harness.session.feedback?.status,
+          CommandFeedbackStatus.accepted,
+        );
+        final sends = harness.link.emergencyStops.length;
+        await harness.run(600, mode: PendulumMode.emergencyStop);
+        expect(harness.link.emergencyStops.length, sends);
+        expect(harness.session.canMoveCart, isFalse);
+        harness.finish();
+      },
+    );
+
+    testWidgets('telemetry showing emergency_stop also confirms a failed one', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.emergencyStop();
+      await harness.run(3000, mode: PendulumMode.idle);
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      await harness.run(50, mode: PendulumMode.emergencyStop);
+      expect(
+        harness.session.emergencyStopState,
+        EmergencyStopState.acknowledged,
+      );
+      harness.finish();
+    });
+
+    testWidgets('Swing-up is blocked after an acknowledged e-stop until Stop', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.emergencyStop();
+      harness.link.emitAck(harness.link.emergencyStops.first.id);
+      await tester.pump();
+      expect(
+        harness.session.blockedReason(ControlAction.swingUp),
+        'Press Stop first',
+      );
+      harness.link.sent.clear();
+      harness.session.swingUp();
+      expect(harness.link.sent, isEmpty);
+      expect(harness.session.feedback?.label, 'Swing-up');
+      expect(harness.session.feedback?.message, 'Press Stop first');
+
+      harness.session.stop();
+      harness.link.emitTelemetry(PendulumMode.idle);
+      await tester.pump();
+      expect(harness.session.blockedReason(ControlAction.swingUp), isNull);
+      harness.session.swingUp();
+      expect(harness.link.sent.last.kind, CommandKind.swingUp);
+      harness.finish();
+    });
+
+    testWidgets('Swing-up is blocked after a failed e-stop', (tester) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      harness.session.emergencyStop();
+      await harness.run(3000, unknownMode: true);
+      expect(harness.session.emergencyStopState, EmergencyStopState.failed);
+      final sends = harness.link.sent.length;
+      harness.session.swingUp();
+      expect(harness.link.sent.length, sends);
+      expect(
+        harness.session.blockedReason(ControlAction.swingUp),
+        'Press Stop first',
+      );
+      harness.finish();
+    });
+
+    testWidgets('Swing-up is blocked in a fault and in emergency_stop mode', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.link.emitTelemetry(PendulumMode.idle, fault: 'limit_switch');
+      await tester.pump();
+      expect(
+        harness.session.blockedReason(ControlAction.swingUp),
+        'Fault: limit_switch — press Stop',
+      );
+      for (final mode in [PendulumMode.emergencyStop, PendulumMode.fault]) {
+        harness.link.emitTelemetry(mode);
+        await tester.pump();
+        expect(
+          harness.session.blockedReason(ControlAction.swingUp),
+          'Press Stop first',
+          reason: '$mode',
+        );
+      }
+      harness.link.sent.clear();
+      harness.session.swingUp();
+      expect(harness.link.sent, isEmpty);
+      harness.finish();
+    });
+
+    testWidgets('Swing-up works without a mode and without fresh telemetry', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(unknownMode: true);
+      expect(harness.session.blockedReason(ControlAction.swingUp), isNull);
+      await harness.run(1000, mode: null);
+      expect(harness.session.blockedReason(ControlAction.swingUp), isNull);
+      harness.session.swingUp();
+      expect(harness.link.sent.last.kind, CommandKind.swingUp);
+      harness.finish();
+    });
+
+    testWidgets('a blocked Swing-up does not suppress Left / Right', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.link.emitTelemetry(PendulumMode.emergencyStop);
+      await tester.pump();
+      harness.session.swingUp();
+      expect(
+        harness.link.sent.where((c) => c.kind == CommandKind.swingUp),
+        isEmpty,
+      );
+      // The device is back in idle right away; Left must drive without a one-second wait.
+      await harness.run(50, mode: PendulumMode.idle);
+      harness.link.sent.clear();
+      harness.session.startHold(HoldDirection.right);
+      expect(harness.session.holdDirection, HoldDirection.right);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities, isNotEmpty);
+      harness.session.stopHold();
+      harness.finish();
+    });
+
+    testWidgets(
+      'an external stabilize to idle releases tilt, no drive is sent',
+      (tester) async {
+        final harness = Harness(tester);
+        await harness.startConnected();
+        harness.roll = 20;
+        await harness.emitRoll(20);
+        await harness.run(200);
+        expect(harness.session.tiltEnabled, isTrue);
+
+        // The PC GUI presses Stop: the device drops to idle.
+        harness.link.sent.clear();
+        await harness.run(1000, mode: PendulumMode.idle);
+        expect(harness.session.tiltEnabled, isFalse);
+        expect(harness.link.drives, isEmpty);
+        expect(
+          harness.session.feedback?.message,
+          'Tilt released: balancing ended',
+        );
+        // Switching tilt on again in idle drives the belt as usual.
+        harness.session.setTiltControl(true);
+        await harness.run(200, mode: PendulumMode.idle);
+        expect(harness.link.driveVelocities, isNotEmpty);
+        harness.session.setTiltControl(false);
+        harness.finish();
+      },
+    );
+
+    testWidgets(
+      'stabilize to idle across the 500 ms stale edge still releases tilt',
+      (tester) async {
+        final harness = Harness(tester);
+        await harness.startConnected();
+        harness.roll = 20;
+        await harness.emitRoll(20);
+        await harness.run(200);
+        expect(harness.session.tiltEnabled, isTrue);
+
+        // The idle sample lands 505 ms after the last stabilize one, before the next tick
+        // has noticed the stale telemetry.
+        harness.link.sent.clear();
+        harness.now = harness.now.add(const Duration(milliseconds: 505));
+        harness.link.emitTelemetry(PendulumMode.idle);
+        await tester.pump();
+        expect(harness.session.tiltEnabled, isFalse);
+        await harness.run(500, mode: PendulumMode.idle);
+        expect(harness.session.tiltEnabled, isFalse);
+        expect(harness.link.drives, isEmpty);
+        expect(
+          harness.session.feedback?.message,
+          'Tilt released: balancing ended',
+        );
+        harness.finish();
+      },
+    );
+
+    testWidgets(
+      'a blocked Left / Right during the mode switch explains itself',
+      (tester) async {
+        final harness = Harness(tester);
+        await harness.startConnected(mode: PendulumMode.idle);
+        harness.session.holdUpright();
+        expect(
+          harness.session.blockedReason(ControlAction.holdMove),
+          'Switching mode, please wait',
+        );
+        harness.session.startHold(HoldDirection.left);
+        expect(harness.session.feedback?.status, CommandFeedbackStatus.blocked);
+        expect(harness.session.feedback?.label, 'Left');
+        expect(
+          harness.session.feedback?.message,
+          'Switching mode, please wait',
+        );
+        expect(harness.session.holdDirection, HoldDirection.none);
+
+        // The device stays idle (the command was lost): after a second Left works again.
+        var notified = 0;
+        void listener() => notified++;
+        harness.session.addListener(listener);
+        await harness.run(
+          PendulumSession.driveSuppressionAfterModeSwitch.inMilliseconds + 100,
+          mode: PendulumMode.idle,
+        );
+        harness.session.removeListener(listener);
+        expect(notified, greaterThan(0));
+        expect(harness.session.blockedReason(ControlAction.holdMove), isNull);
+        harness.link.sent.clear();
+        harness.session.startHold(HoldDirection.left);
+        await harness.run(200, mode: PendulumMode.idle);
+        expect(harness.link.driveVelocities, isNotEmpty);
+        harness.session.stopHold();
+        harness.finish();
+      },
+    );
+
+    testWidgets('a held drive at the rail end ends with one drive 0', (
+      tester,
+    ) async {
+      final harness = Harness(tester);
+      await harness.startConnected(mode: PendulumMode.idle);
+      harness.session.startHold(HoldDirection.right);
+      await harness.run(200, mode: PendulumMode.idle);
+      expect(harness.link.driveVelocities, isNotEmpty);
+      // The cart rests just short of the soft limit, where the fade alone would creep forever.
+      for (var step = 0; step < 20; step++) {
+        harness.now = harness.now.add(const Duration(milliseconds: 50));
+        harness.link.emitTelemetry(
+          PendulumMode.idle,
+          cartPositionMeters: targetLimitMeters - 0.001,
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final velocities = harness.link.driveVelocities;
+      expect(velocities.last, 0);
+      expect(velocities.where((velocity) => velocity == 0).length, 1);
+      expect(harness.session.drivingVelocityMetersPerSecond, isNull);
+      expect(harness.session.driveJustStopped, isTrue);
+      expect(harness.session.holdDirection, HoldDirection.right);
+      harness.session.stopHold();
+      harness.finish();
+    });
+
+    testWidgets('a link switch does not wait for the old link to close', (
+      tester,
+    ) async {
+      final closing = Completer<void>();
+      final links = <PendulumLink>[];
+      final session = PendulumSession(
+        linkFactory: (kind) {
+          final link = links.isEmpty
+              ? _SlowClosingLink(closing.future)
+              : FakeLink();
+          links.add(link);
+          return link;
+        },
+        useAccelerometer: false,
+      );
+      await session.start();
+      var switched = false;
+      unawaited(
+        session.selectLink(LinkKind.esp32).then((_) => switched = true),
+      );
+      await tester.pump();
+      expect(links.length, 2);
+      expect(switched, isTrue);
+      closing.complete();
+      await tester.pump();
+      session.dispose();
+    });
+  });
+}
+
+class _SlowClosingLink extends FakeLink {
+  _SlowClosingLink(this.closed);
+
+  final Future<void> closed;
+
+  @override
+  Future<void> dispose() async {
+    await super.dispose();
+    await closed;
+  }
 }

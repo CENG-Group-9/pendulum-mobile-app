@@ -45,7 +45,19 @@ List<List<double>>? _cachedObserverGains;
 /// Discrete `(stateTransition, inputTransition)` of the linearised cart-pole driven by the DC
 /// motor (input = volts, back-EMF damping in the state matrix) at the controller period, from the
 /// 2x2 mass matrix inverse and a Taylor series for the exponential.
-(_Matrix, _Matrix) get discreteLinearModel => discreteLinearModelFor();
+/// Cached: the simulator's observer reads it every 1 ms step. Do not modify the matrices.
+(_Matrix, _Matrix) get discreteLinearModel =>
+    _cachedLinearModel ??= discreteLinearModelFor();
+
+(_Matrix, _Matrix)? _cachedLinearModel;
+
+/// Solves and caches the LQR gains, observer gains and linear model now, so the first catch in
+/// the simulation does not stall a frame with tens of milliseconds of matrix work.
+void warmUpControllerDesign() {
+  lqrGains;
+  observerGains;
+  discreteLinearModel;
+}
 
 /// [discreteLinearModel] for a given motor rotor inertia (an estimate: about 0.3e-6 to 3e-6 kg*m^2
 /// for a 520-size motor); it acts as extra cart mass on the belt, J * N^2 / r^2.

@@ -108,6 +108,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   bool _wasStabilizing = false;
   bool _wasMovable = false;
   bool _wasDirectDrive = false;
+  bool _wasDriveSuppressed = false;
 
   // Phone orientation: a rotation resets the tilt; the landscape side is read from gravity once.
   Orientation _screenOrientation = Orientation.portrait;
@@ -241,7 +242,16 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _telemetry = null;
     _telemetryReceivedAt = null;
     _lastAck = null;
-    _clearFeedback();
+    _abandonPendingEmergencyStop();
+    // The emergency stop line stays (it matches the banner); any other line belongs to the old link.
+    if (_feedback?.label == emergencyStopLabel) {
+      _feedbackTimer?.cancel();
+      _feedbackTimer = null;
+      _confirmationTimer?.cancel();
+      _confirmationTimer = null;
+    } else {
+      _clearFeedback();
+    }
     _releaseInputs();
     _wasStabilizing = false;
     _wasMovable = false;
@@ -263,7 +273,29 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     await link.connect();
   }
 
+  /// An emergency stop belongs to the link it was raised on: it is never replayed on another
+  /// link, where a confirmation would say nothing about the device that needed it. A still
+  /// undelivered one counts as failed, so the banner asks to stop the device physically.
+  void _abandonPendingEmergencyStop() {
+    _emergencyAttempts = 0;
+    final pending = _pendingEmergencyStop;
+    if (pending == null) return;
+    _pendingEmergencyStop = null;
+    _emergencyTimer?.cancel();
+    _emergencyTimer = null;
+    _emergencyState = EmergencyStopState.failed;
+    final feedback = _feedback;
+    if (feedback != null && feedback.id == pending.id) {
+      _feedback = feedback.copyWith(status: CommandFeedbackStatus.unconfirmed);
+    }
+  }
+
   void swingUp() {
+    final reason = blockedReason(ControlAction.swingUp);
+    if (reason != null) {
+      reportBlocked('Swing-up', reason);
+      return;
+    }
     _endDriveForModeSwitch();
     _sendLabeledCommand(Command.swingUp(_idGenerator.next()), 'Swing-up');
   }
@@ -322,22 +354,22 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       return 'Sending emergency stop, please wait';
     }
     switch (action) {
-      case ControlAction.swingUp:
       case ControlAction.stop:
         return null;
+      case ControlAction.swingUp:
+        // Swing-up drives the motor hard: not before Stop has released an e-stop or a fault.
+        // Fresh telemetry is not required, so firmware without a mode still works.
+        return _stoppedStateBlockedReason();
       case ControlAction.holdUpright:
         // Hold upright may send `idle`, which would release an emergency stop: never guess.
         if (_emergencyNotCleared) return 'Press Stop first';
         if (!_hasFreshTelemetry) return 'No telemetry';
-        final fault = _freshFault;
-        if (fault != null) return 'Fault: $fault — press Stop';
-        final mode = _freshMode;
-        if (mode == PendulumMode.emergencyStop || mode == PendulumMode.fault) {
-          return 'Press Stop first';
-        }
-        return null;
+        return _stoppedStateBlockedReason();
       case ControlAction.holdMove:
         if (_tiltEnabled) return 'Tilt control is on';
+        if (usesDirectDrive && _driveSuppressed) {
+          return 'Switching mode, please wait';
+        }
         return _cartMoveBlockedReason();
       case ControlAction.centerTarget:
         return _cartMoveBlockedReason();
@@ -356,6 +388,19 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
         }
         return null;
     }
+  }
+
+  /// Reason for an e-stop that Stop has not released, a fresh fault, or a fresh
+  /// `emergency_stop` / `fault` mode; null otherwise.
+  String? _stoppedStateBlockedReason() {
+    if (_emergencyNotCleared) return 'Press Stop first';
+    final fault = _freshFault;
+    if (fault != null) return 'Fault: $fault — press Stop';
+    final mode = _freshMode;
+    if (mode == PendulumMode.emergencyStop || mode == PendulumMode.fault) {
+      return 'Press Stop first';
+    }
+    return null;
   }
 
   /// Shows why a disabled button did nothing, in the status line for a few seconds.
@@ -441,7 +486,13 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void startHold(HoldDirection direction) {
     if (_tiltEnabled || !isLinkConnected || !canMoveCart) return;
     if (usesDirectDrive) {
-      if (_driveSuppressed) return;
+      if (_driveSuppressed) {
+        reportBlocked(
+          direction == HoldDirection.left ? 'Left' : 'Right',
+          'Switching mode, please wait',
+        );
+        return;
+      }
       _driveDirection = direction;
       _lastTickAt = _now();
       notifyListeners();
@@ -566,16 +617,36 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appResumed = state == AppLifecycleState.resumed;
     if (!_appResumed) {
-      _releaseInputs(tiltReleasedReason: 'app in background');
+      // Tilt stays off after coming back: the phone may now be held at any roll.
+      _releaseInputs(
+        tiltReleasedReason: 'app in background',
+        rearmTiltAutoOn: false,
+      );
     } else {
       _autoEnableTilt();
     }
   }
 
   void _handleTelemetry(Telemetry telemetry) {
+    // The last known mode, fresh or not: an idle sample that arrives just after the previous
+    // stabilize sample went stale must still count as "balancing ended".
+    final previousMode = _telemetry?.mode;
     _telemetry = telemetry;
     _telemetryReceivedAt = _now();
     final mode = telemetry.mode;
+    // Balancing ended without this phone (PC GUI Stop, firmware drop to idle): tilt must not
+    // turn into a direct belt drive and re-energise the motor someone just stopped.
+    if (previousMode == PendulumMode.stabilize &&
+        mode == PendulumMode.idle &&
+        _tiltEnabled) {
+      _releaseInputs(tiltReleasedReason: 'balancing ended');
+    }
+    // The device itself reports the emergency stop: that confirms one that got no ack.
+    if (mode == PendulumMode.emergencyStop &&
+        (_emergencyState == EmergencyStopState.pending ||
+            _emergencyState == EmergencyStopState.failed)) {
+      _confirmEmergencyStopFromTelemetry();
+    }
     if (mode != null &&
         mode != PendulumMode.stabilize &&
         mode != PendulumMode.idle) {
@@ -593,6 +664,21 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  void _confirmEmergencyStopFromTelemetry() {
+    _pendingEmergencyStop = null;
+    _emergencyTimer?.cancel();
+    _emergencyTimer = null;
+    _emergencyState = EmergencyStopState.acknowledged;
+    final feedback = _feedback;
+    if (feedback != null &&
+        feedback.label == emergencyStopLabel &&
+        feedback.id == _lastEmergencyStopId &&
+        (feedback.status == CommandFeedbackStatus.sent ||
+            feedback.status == CommandFeedbackStatus.unconfirmed)) {
+      _feedback = feedback.copyWith(status: CommandFeedbackStatus.accepted);
+    }
+  }
+
   void _handleAck(Ack ack) {
     _lastAck = ack;
     final feedback = _feedback;
@@ -608,10 +694,10 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
         message: ack.reason,
       );
     }
-    // A late ack after the e-stop gave up still confirms it.
+    // A late accepting ack after the e-stop gave up still confirms it; a rejection does not.
     if (_emergencyState == EmergencyStopState.failed &&
         ack.id == _lastEmergencyStopId) {
-      _emergencyState = EmergencyStopState.acknowledged;
+      if (ack.accepted) _emergencyState = EmergencyStopState.acknowledged;
       if (_feedback?.id == ack.id) {
         _feedback = _feedback?.copyWith(
           status: ack.accepted
@@ -626,7 +712,10 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       _pendingEmergencyStop = null;
       _emergencyTimer?.cancel();
       _emergencyTimer = null;
-      _emergencyState = EmergencyStopState.acknowledged;
+      // A rejected e-stop is not a stopped device: show the "stop it physically" banner at once.
+      _emergencyState = ack.accepted
+          ? EmergencyStopState.acknowledged
+          : EmergencyStopState.failed;
     }
     notifyListeners();
   }
@@ -730,9 +819,12 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _link?.send(command);
   }
 
-  /// Stops hold, drive and tilt; a non-null [tiltReleasedReason] re-arms auto-on and explains the release.
-  /// A running drive gets one `drive 0`.
-  void _releaseInputs({String? tiltReleasedReason}) {
+  /// Stops hold, drive and tilt; a non-null [tiltReleasedReason] explains the release and, unless
+  /// [rearmTiltAutoOn] is false, re-arms auto-on. A running drive gets one `drive 0`.
+  void _releaseInputs({
+    String? tiltReleasedReason,
+    bool rearmTiltAutoOn = true,
+  }) {
     final wasHolding =
         _holdController.isHolding || _driveDirection != HoldDirection.none;
     _holdController.stopHold();
@@ -741,7 +833,7 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _setTiltEnabled(false);
     _stopDrive();
     if (wasTilting && tiltReleasedReason != null) {
-      _tiltAutoOnArmed = true;
+      if (rearmTiltAutoOn) _tiltAutoOnArmed = true;
       reportBlocked('Tilt control', 'Tilt released: $tiltReleasedReason');
     }
     if (wasHolding && !wasTilting && !_disposed) notifyListeners();
@@ -843,9 +935,14 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
     _checkSensorStall(current);
     final stabilizing = isStabilizing;
     final movable = canMoveCart;
-    if (stabilizing != _wasStabilizing || movable != _wasMovable) {
+    // The drive suppression ends by time: the greyed Left / Right buttons must come back.
+    final suppressed = _driveSuppressed;
+    if (stabilizing != _wasStabilizing ||
+        movable != _wasMovable ||
+        suppressed != _wasDriveSuppressed) {
       _wasStabilizing = stabilizing;
       _wasMovable = movable;
+      _wasDriveSuppressed = suppressed;
       notifyListeners();
     }
     if (_tiltSampleDirty) {
@@ -1004,7 +1101,14 @@ class PendulumSession extends ChangeNotifier with WidgetsBindingObserver {
       // Not awaited: cancelling a listener must not block the switch.
       unawaited(subscription?.cancel() ?? Future<void>.value());
     }
-    await link?.dispose();
+    // Not awaited either: closing a dead socket can take seconds, and nothing listens any more.
+    if (link != null) {
+      unawaited(
+        Future<void>.sync(link.dispose).catchError((Object error) {
+          debugPrint('Closing the old link failed: $error');
+        }),
+      );
+    }
   }
 
   @override

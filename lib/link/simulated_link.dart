@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../protocol/protocol.dart';
 import 'cart_pole_simulator.dart';
+import 'lqr_design.dart';
 import 'pendulum_link.dart';
 
 /// Runs [CartPoleSimulator] in real time at 50 Hz and acts like the firmware's link.
@@ -13,7 +16,15 @@ class SimulatedLink implements PendulumLink {
     CartPoleSimulator? simulator,
     Duration Function()? elapsedClock,
   }) : _simulator = simulator ?? CartPoleSimulator(),
-       _elapsedClock = elapsedClock ?? _stopwatchClock();
+       _elapsedClock = elapsedClock ?? _stopwatchClock() {
+    // The controller design is solved here, once, rather than at the first catch.
+    try {
+      warmUpControllerDesign();
+    } catch (error) {
+      // A design that fails to solve fails again (and visibly) when the simulator needs it.
+      debugPrint('Controller design warm-up failed: $error');
+    }
+  }
 
   static const Duration _tickInterval = Duration(milliseconds: 20);
 

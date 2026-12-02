@@ -67,8 +67,15 @@ class _PendulumAppState extends State<PendulumApp> {
           theme: lightTheme(),
           darkTheme: darkTheme(),
           themeMode: _theme.mode,
-          builder: (context, child) =>
-              widget.showIntro ? BalerionIntroOverlay(child: child!) : child!,
+          builder: (context, child) {
+            // The system bars follow the theme in both orientations (landscape has no AppBar
+            // to set them), also after a theme switch once the intro is gone.
+            final app = AnnotatedRegion<SystemUiOverlayStyle>(
+              value: appSystemBarsFor(Theme.of(context)),
+              child: child!,
+            );
+            return widget.showIntro ? BalerionIntroOverlay(child: app) : app;
+          },
           home: HomePage(session: _session),
         ),
       ),

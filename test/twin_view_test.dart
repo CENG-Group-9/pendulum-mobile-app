@@ -196,4 +196,56 @@ void main() {
     expect(_painter(tester).yawDegrees, isNot(TwinCamera.defaultYawDegrees));
     expect(dragged, isNot(TwinCamera.defaultYawDegrees));
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('the gesture hint and the twin follow the $brightness theme', (
+      tester,
+    ) async {
+      final theme = ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.blue,
+          brightness: brightness,
+        ),
+        useMaterial3: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: const Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 500,
+              child: TwinView(
+                cartPositionMeters: 0,
+                rodAngleRadians: 0,
+                isDimmed: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      final dark = brightness == Brightness.dark;
+      expect(_painter(tester).neon, dark);
+      final hint = tester.widget<Positioned>(
+        find.byKey(const ValueKey('twin-gesture-hint')),
+      );
+      final text = tester.widget<Text>(
+        find.text('Drag: rotate · Pinch: zoom · Double-tap: reset'),
+      );
+      if (dark) {
+        expect(hint.left, 10);
+        expect(hint.bottom, 3);
+        expect(text.style!.fontSize, 9);
+      } else {
+        // The original light-theme hint.
+        expect(hint.left, 8);
+        expect(hint.bottom, 6);
+        expect(text.style!.fontSize, 10);
+        expect(
+          text.style!.color,
+          theme.colorScheme.onSurface.withValues(alpha: 0.5),
+        );
+      }
+    });
+  }
 }

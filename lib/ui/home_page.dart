@@ -169,119 +169,111 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _linkSelector({bool compact = false}) {
+    final neon = BalerionColors.of(context).neon;
     final selector = SegmentedButton<LinkKind>(
+      // The dark theme keeps the segment icons and marks the choice with its tint; the light
+      // theme keeps the original check mark.
+      showSelectedIcon: !neon,
       style: compact
           ? const ButtonStyle(
               visualDensity: VisualDensity.compact,
               minimumSize: WidgetStatePropertyAll(Size(44, 36)),
             )
           : null,
-      segments: const [
+      segments: [
         ButtonSegment(
           value: LinkKind.simulation,
-          label: Text('Simulation'),
-          icon: Icon(Icons.computer),
+          label: const Text('Simulation'),
+          // Landscape has little room: labels only, so the text keeps its size.
+          icon: compact ? null : const Icon(Icons.computer),
         ),
         ButtonSegment(
           value: LinkKind.esp32,
-          label: Text('ESP32'),
-          icon: Icon(Icons.wifi),
+          label: const Text('ESP32'),
+          icon: compact ? null : const Icon(Icons.wifi),
         ),
       ],
       selected: {_session.linkKind},
       onSelectionChanged: (selection) => _session.selectLink(selection.first),
     );
-    // Landscape shares the row with two icon buttons: the selector shrinks to fit.
-    return compact
-        ? FittedBox(fit: BoxFit.scaleDown, child: selector)
-        : SizedBox(width: double.infinity, child: selector);
+    if (!compact) return SizedBox(width: double.infinity, child: selector);
+    // Landscape shares the row with two icon buttons: the selector fills the row up to them,
+    // lined up with the cards below, and only shrinks when even that is too narrow.
+    return LayoutBuilder(
+      builder: (context, constraints) => FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: constraints.maxWidth),
+          child: selector,
+        ),
+      ),
+    );
   }
 
   Widget _twinPanel(BuildContext context) {
     final telemetry = _session.telemetry;
     final isLive = telemetry != null;
     final site = BalerionColors.of(context);
-    final mode = telemetry?.mode;
-    final chipColor = modeColor(site, mode);
-    final chipText = telemetry == null
-        ? 'NO DATA'
-        : modeLabel(mode).toUpperCase();
-    // A framed card: a thin purple > blue gradient border in the dark theme, the line in light.
+    final twin = TwinView(
+      cartPositionMeters: telemetry?.cartPositionMeters ?? 0,
+      rodAngleRadians: telemetry?.rodAngleRadians ?? math.pi,
+      targetCartPositionMeters: telemetry?.targetCartPositionMeters,
+      isDimmed: !isLive || telemetry.mode == PendulumMode.fault,
+    );
+    if (!site.neon) {
+      // The original light frame: a thin divider-coloured border, no fill.
+      return DecoratedBox(
+        key: const ValueKey('twin-frame'),
+        decoration: BoxDecoration(
+          border: Border.all(color: Theme.of(context).dividerColor),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: ClipRRect(borderRadius: BorderRadius.circular(12), child: twin),
+      );
+    }
+    // Dark: a thin purple > blue gradient border with a faint glow around the dark backdrop.
+    // The mode is shown once, in the status bar, so the model's corner stays clear.
     return DecoratedBox(
+      key: const ValueKey('twin-frame'),
       decoration: BoxDecoration(
-        gradient: site.neon
-            ? LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  site.purple.withValues(alpha: 0.7),
-                  site.blue.withValues(alpha: 0.55),
-                ],
-              )
-            : null,
-        color: site.neon ? null : site.line,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            site.purple.withValues(alpha: 0.6),
+            site.blue.withValues(alpha: 0.45),
+          ],
+        ),
         borderRadius: BorderRadius.circular(cardRadius),
-        boxShadow: site.glow(site.purple, blur: 26, alpha: 0.22),
+        boxShadow: site.glow(site.purple, blur: 24, alpha: 0.12),
       ),
       child: Padding(
         padding: const EdgeInsets.all(1),
         child: DecoratedBox(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(cardRadius - 1),
-            gradient: site.neon
-                ? const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      TwinPainter.darkBackdropTopColor,
-                      TwinPainter.darkBackdropBottomColor,
-                    ],
-                  )
-                : null,
-            color: site.neon ? null : site.surface,
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(cardRadius - 1),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                TwinView(
-                  cartPositionMeters: telemetry?.cartPositionMeters ?? 0,
-                  rodAngleRadians: telemetry?.rodAngleRadians ?? math.pi,
-                  targetCartPositionMeters: telemetry?.targetCartPositionMeters,
-                  isDimmed: !isLive || telemetry.mode == PendulumMode.fault,
-                ),
-                Positioned(
-                  left: 10,
-                  top: 10,
-                  child: IgnorePointer(
-                    child: Container(
-                      key: const ValueKey('twin-mode-chip'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: chipColor.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: chipColor.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: Text(
-                        chipText,
-                        style: TextStyle(
-                          fontFamily: displayFont,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.8,
-                          color: chipColor,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                TwinPainter.darkBackdropTopColor,
+                TwinPainter.darkBackdropBottomColor,
               ],
+            ),
+          ),
+          // A soft pool of light behind the rig lifts it off the near-black panel.
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(0, -0.15),
+                radius: 0.85,
+                colors: [TwinPainter.darkStagePoolColor, Color(0x00241D2E)],
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(cardRadius - 1),
+              child: twin,
             ),
           ),
         ),
@@ -291,6 +283,7 @@ class _HomePageState extends State<HomePage> {
 
   /// The emergency banner (when there is one) and the EMERGENCY STOP button, pinned at the bottom.
   List<Widget> _emergencyArea({double buttonHeight = 64, double gap = 8}) {
+    final neon = BalerionColors.of(context).neon;
     return [
       if (emergencyBannerText(
             _session.emergencyStopState,
@@ -305,13 +298,9 @@ class _HomePageState extends State<HomePage> {
           decoration: BoxDecoration(
             color:
                 _session.emergencyStopState == EmergencyStopState.acknowledged
-                ? (BalerionColors.of(context).neon
-                      ? const Color(0xFF178A5A)
-                      : Colors.green.shade700)
-                : (BalerionColors.of(context).neon
-                      ? const Color(0xFFC81E2E)
-                      : Colors.red.shade700),
-            borderRadius: BorderRadius.circular(12),
+                ? (neon ? const Color(0xFF178A5A) : Colors.green.shade700)
+                : (neon ? const Color(0xFFC81E2E) : Colors.red.shade700),
+            borderRadius: BorderRadius.circular(neon ? 12 : 8),
           ),
           child: Text(
             bannerText,

@@ -10,6 +10,9 @@ import 'control_panel.dart';
 const String tiltUnavailableText =
     'Tilt sensor not available — use the buttons';
 
+/// The same message, short enough for the one-row landscape card.
+const String tiltUnavailableShortText = 'No tilt sensor';
+
 /// Main control: switch, "Set level" button and a live bar of phone roll and the target it maps to.
 class TiltCard extends StatelessWidget {
   const TiltCard({super.key, required this.session, this.compact = false});
@@ -23,8 +26,10 @@ class TiltCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final site = BalerionColors.of(context);
+    final neon = site.neon;
     final status = session.tiltSensorStatus;
     final isAvailable = status == TiltSensorStatus.available;
+    final isUnavailable = status == TiltSensorStatus.unavailable;
     final isOn = session.tiltEnabled;
     final rollDegrees = session.tiltRollDegrees;
     // In idle the roll sets a drive speed, otherwise a target position.
@@ -39,8 +44,8 @@ class TiltCard extends StatelessWidget {
         : (targetMeters == null ? null : targetMeters / targetLimitMeters);
 
     final String detailText;
-    if (status == TiltSensorStatus.unavailable) {
-      detailText = tiltUnavailableText;
+    if (isUnavailable) {
+      detailText = compact ? tiltUnavailableShortText : tiltUnavailableText;
     } else if (!isAvailable || rollDegrees == null || outputValue == null) {
       detailText = 'Checking tilt sensor...';
     } else if (isDrive) {
@@ -51,48 +56,92 @@ class TiltCard extends StatelessWidget {
           'Roll ${_signed(rollDegrees, 1)}°  →  Target ${_signed(outputValue, 3)} m';
     }
 
+    // A phone without the sensor is a normal case, not a fault: the dark theme says so in the
+    // muted colour with an info mark; the light theme keeps its original error colour.
+    final Color detailColor;
+    if (isAvailable) {
+      detailColor = neon ? site.text : colors.onSurface;
+    } else if (neon) {
+      detailColor = site.muted;
+    } else {
+      detailColor = colors.error;
+    }
+    final showInfoIcon = neon && !isAvailable;
+
+    final BoxDecoration decoration = neon
+        ? site.card(
+            borderColor: isOn ? site.purple.withValues(alpha: 0.7) : null,
+          )
+        : BoxDecoration(
+            color: isOn
+                ? colors.primaryContainer
+                : colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+            border: isOn ? Border.all(color: colors.primary, width: 2) : null,
+          );
+
+    Widget tiltSwitch() => _TiltSwitch(
+      value: isOn,
+      onChanged: isAvailable ? session.setTiltControl : null,
+    );
+
+    Widget setLevel({
+      required double width,
+      required double fontSize,
+      required double height,
+    }) => SizedBox(
+      width: width,
+      child: ControlButton(
+        label: 'Set level',
+        style: ControlButtonStyle.normal,
+        fontSize: fontSize,
+        height: height,
+        blockedReason: session.blockedReason(ControlAction.setLevel),
+        onBlockedTap: (reason) => session.reportBlocked('Set level', reason),
+        onPressed: session.setLevel,
+      ),
+    );
+
+    Widget infoIcon() => Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Icon(Icons.info_outline, size: 16, color: site.muted),
+    );
+
     if (compact) {
+      final detail = isUnavailable
+          ? Text(
+              detailText,
+              key: const ValueKey('tilt-detail'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _detailStyle(detailColor).copyWith(fontSize: 12),
+            )
+          : FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                detailText,
+                key: const ValueKey('tilt-detail'),
+                maxLines: 1,
+                softWrap: false,
+                style: _detailStyle(detailColor),
+              ),
+            );
       return Container(
         key: const ValueKey('tilt-card'),
         width: double.infinity,
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
-        decoration: site.card(
-          borderColor: isOn ? site.purple.withValues(alpha: 0.7) : null,
-        ),
+        padding: neon
+            ? const EdgeInsets.symmetric(horizontal: 10)
+            : const EdgeInsets.fromLTRB(8, 0, 8, 0),
+        decoration: decoration,
         child: Row(
           children: [
-            _GradientSwitch(
-              value: isOn,
-              onChanged: isAvailable ? session.setTiltControl : null,
-            ),
+            tiltSwitch(),
             const SizedBox(width: 4),
-            SizedBox(
-              width: 92,
-              child: ControlButton(
-                label: 'Set level',
-                style: ControlButtonStyle.normal,
-                fontSize: 14,
-                height: 44,
-                blockedReason: session.blockedReason(ControlAction.setLevel),
-                onBlockedTap: (reason) =>
-                    session.reportBlocked('Set level', reason),
-                onPressed: session.setLevel,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  detailText,
-                  key: const ValueKey('tilt-detail'),
-                  maxLines: 1,
-                  softWrap: false,
-                  style: _detailStyle(isAvailable ? site.text : colors.error),
-                ),
-              ),
-            ),
+            setLevel(width: 92, fontSize: 14, height: 44),
+            const SizedBox(width: Space.x2),
+            if (showInfoIcon) infoIcon(),
+            Expanded(child: detail),
           ],
         ),
       );
@@ -101,10 +150,8 @@ class TiltCard extends StatelessWidget {
     return Container(
       key: const ValueKey('tilt-card'),
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 4, 8, 8),
-      decoration: site.card(
-        borderColor: isOn ? site.purple.withValues(alpha: 0.7) : null,
-      ),
+      padding: const EdgeInsets.fromLTRB(Space.x3, 4, Space.x2, Space.x2),
+      decoration: decoration,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -117,29 +164,16 @@ class TiltCard extends StatelessWidget {
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                     letterSpacing: 0.6,
+                    color: neon ? site.text : colors.onSurface,
                   ),
                 ),
               ),
-              SizedBox(
-                width: 112,
-                child: ControlButton(
-                  label: 'Set level',
-                  style: ControlButtonStyle.normal,
-                  fontSize: 15,
-                  blockedReason: session.blockedReason(ControlAction.setLevel),
-                  onBlockedTap: (reason) =>
-                      session.reportBlocked('Set level', reason),
-                  onPressed: session.setLevel,
-                ),
-              ),
+              setLevel(width: 112, fontSize: 15, height: 48),
               const SizedBox(width: 4),
-              _GradientSwitch(
-                value: isOn,
-                onChanged: isAvailable ? session.setTiltControl : null,
-              ),
+              tiltSwitch(),
             ],
           ),
-          if (status != TiltSensorStatus.unavailable)
+          if (!isUnavailable)
             Padding(
               padding: const EdgeInsets.only(right: 4),
               child: SizedBox(
@@ -147,25 +181,42 @@ class TiltCard extends StatelessWidget {
                 width: double.infinity,
                 child: CustomPaint(
                   key: const ValueKey('tilt-bar'),
-                  painter: TiltBarPainter(
-                    rollDegrees: rollDegrees,
-                    targetFraction: outputFraction,
-                    isActive: isOn,
-                    trackColor: site.line,
-                    deadZoneColor: site.muted.withValues(alpha: 0.35),
-                    rollColor: site.blue,
-                    targetColor: site.red,
-                  ),
+                  painter: neon
+                      ? TiltBarPainter(
+                          rollDegrees: rollDegrees,
+                          targetFraction: outputFraction,
+                          isActive: isOn,
+                          trackColor: site.surface2,
+                          deadZoneColor: site.muted.withValues(alpha: 0.35),
+                          rollColor: site.blue,
+                          targetColor: site.red,
+                        )
+                      : TiltBarPainter(
+                          rollDegrees: rollDegrees,
+                          targetFraction: outputFraction,
+                          isActive: isOn,
+                          trackColor: colors.outlineVariant,
+                          deadZoneColor: colors.outline.withValues(alpha: 0.35),
+                          rollColor: colors.primary,
+                          targetColor: Colors.amber.shade700,
+                        ),
                 ),
               ),
             ),
           const SizedBox(height: 4),
-          Text(
-            detailText,
-            key: const ValueKey('tilt-detail'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: _detailStyle(isAvailable ? site.text : colors.error),
+          Row(
+            children: [
+              if (showInfoIcon) infoIcon(),
+              Expanded(
+                child: Text(
+                  detailText,
+                  key: const ValueKey('tilt-detail'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _detailStyle(detailColor),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -181,9 +232,10 @@ TextStyle _detailStyle(Color color) => TextStyle(
   fontFeatures: const [FontFeature.tabularFigures()],
 );
 
-/// The tilt switch; when on, its track is the site's red > purple > blue gradient.
-class _GradientSwitch extends StatelessWidget {
-  const _GradientSwitch({required this.value, required this.onChanged});
+/// The tilt switch: the plain Material switch in the light theme; in the dark theme its track
+/// is the site's red > purple > blue gradient while on.
+class _TiltSwitch extends StatelessWidget {
+  const _TiltSwitch({required this.value, required this.onChanged});
 
   final bool value;
   final ValueChanged<bool>? onChanged;
@@ -191,12 +243,13 @@ class _GradientSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final site = BalerionColors.of(context);
+    final gradient = site.neon && value && onChanged != null;
     return SizedBox(
       height: 44,
       child: Center(
         child: DecoratedBox(
           decoration: BoxDecoration(
-            gradient: value ? site.gradient : null,
+            gradient: gradient ? site.gradient : null,
             borderRadius: BorderRadius.circular(16),
           ),
           child: Switch(
@@ -204,10 +257,10 @@ class _GradientSwitch extends StatelessWidget {
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             value: value,
             onChanged: onChanged,
-            trackColor: value
+            trackColor: gradient
                 ? const WidgetStatePropertyAll(Colors.transparent)
                 : null,
-            trackOutlineColor: value
+            trackOutlineColor: gradient
                 ? const WidgetStatePropertyAll(Colors.transparent)
                 : null,
           ),

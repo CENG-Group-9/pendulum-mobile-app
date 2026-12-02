@@ -17,10 +17,15 @@ double driveEndFadeDistanceMeters(double speedMetersPerSecond) =>
         (2 * driveAccelerationLimitMetersPerSecondSquared) +
     driveEndFadeMarginMeters;
 
+/// Inside the end fade a speed below this stops the drive: the cart would only creep toward
+/// the soft limit (it never reaches it) while the motor stays driven at a tiny duty.
+const double driveEndStopSpeedMetersPerSecond = 0.005;
+
 /// The device stops the cart when no `drive` line arrives for this long.
 const Duration driveDeadManTimeout = Duration(milliseconds: 300);
 
-/// Clamps [velocityMetersPerSecond] to the drive range and fades the part toward a rail end.
+/// Clamps [velocityMetersPerSecond] to the drive range and fades the part toward a rail end;
+/// at the very end it returns exactly 0, so the app sends one `drive 0` and stops.
 double driveVelocityWithEndFade(
   double velocityMetersPerSecond,
   double cartPositionMeters,
@@ -34,5 +39,7 @@ double driveVelocityWithEndFade(
       : cartPositionMeters + targetLimitMeters;
   final fade = (metersToSoftLimit / driveEndFadeDistanceMeters(clamped.abs()))
       .clamp(0.0, 1.0);
-  return clamped * fade;
+  final faded = clamped * fade;
+  if (fade < 1 && faded.abs() < driveEndStopSpeedMetersPerSecond) return 0;
+  return faded;
 }

@@ -71,25 +71,26 @@ class BalerionColors extends ThemeExtension<BalerionColors> {
         ]
       : const [];
 
-  /// The theme's colours; a theme built elsewhere (tests, previews) gets the calm light values.
+  /// The original app's colours, read from a plain Material scheme (the light theme).
+  factory BalerionColors.plain(ColorScheme scheme) => BalerionColors(
+    neon: false,
+    red: Colors.red.shade700,
+    purple: scheme.primary,
+    blue: scheme.primary,
+    good: Colors.green.shade700,
+    bad: Colors.red.shade700,
+    line: scheme.outlineVariant,
+    muted: scheme.onSurfaceVariant,
+    surface: scheme.surface,
+    surface2: scheme.surfaceContainerHighest,
+    text: scheme.onSurface,
+  );
+
+  /// The theme's colours; a theme built elsewhere (tests, previews) gets the plain values.
   static BalerionColors of(BuildContext context) {
     final theme = Theme.of(context);
-    final own = theme.extension<BalerionColors>();
-    if (own != null) return own;
-    final scheme = theme.colorScheme;
-    return BalerionColors(
-      neon: false,
-      red: Colors.red.shade700,
-      purple: scheme.primary,
-      blue: scheme.primary,
-      good: Colors.green.shade700,
-      bad: Colors.red.shade700,
-      line: scheme.outlineVariant,
-      muted: scheme.onSurfaceVariant,
-      surface: scheme.surface,
-      surface2: scheme.surfaceContainerHighest,
-      text: scheme.onSurface,
-    );
+    return theme.extension<BalerionColors>() ??
+        BalerionColors.plain(theme.colorScheme);
   }
 
   @override
@@ -109,20 +110,6 @@ abstract final class Space {
 }
 
 const double cardRadius = 14;
-
-/// The site's light tokens.
-abstract final class SiteLight {
-  static const bg = Color(0xFFF8F5F1);
-  static const surface = Color(0xFFFFFFFF);
-  static const surface2 = Color(0xFFF1ECE6);
-  static const line = Color(0xFFE6DED6);
-  static const text = Color(0xFF1C1714);
-  static const muted = Color(0xFF6B5F58);
-  static const red = Color(0xFFD0192B);
-  static const blue = Color(0xFF1D4ED8);
-  static const purple = Color(0xFF8A17D6);
-  static const good = Color(0xFF15803D);
-}
 
 /// The site's dark tokens (style.css :root).
 abstract final class SiteDark {
@@ -166,91 +153,35 @@ TextTheme _fonts(TextTheme base) {
       );
 }
 
-/// The site's light face: warm paper, the same red / purple / blue roles, no glow.
+/// The light face is the app's original look, unchanged: the plain Material 3 scheme from a blue
+/// seed. Only the site fonts are added; no gradients, glows or site tokens.
 ThemeData lightTheme() {
-  final scheme = ColorScheme.fromSeed(seedColor: SiteLight.purple).copyWith(
-    primary: SiteLight.purple,
-    onPrimary: Colors.white,
-    secondary: SiteLight.blue,
-    onSecondary: Colors.white,
-    tertiary: SiteLight.red,
-    error: SiteLight.red,
-    surface: SiteLight.surface,
-    onSurface: SiteLight.text,
-    onSurfaceVariant: SiteLight.muted,
-    surfaceContainerLowest: SiteLight.bg,
-    surfaceContainerLow: SiteLight.bg,
-    surfaceContainer: SiteLight.surface,
-    surfaceContainerHigh: SiteLight.surface2,
-    surfaceContainerHighest: SiteLight.surface2,
-    outline: SiteLight.line,
-    outlineVariant: SiteLight.line,
-  );
+  final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
   final base = ThemeData(colorScheme: scheme, useMaterial3: true);
+  // The same text colours as Material's default (onSurface), set explicitly so the text styles
+  // match the dark theme's and the theme switch can animate between them.
   final text = _fonts(base.textTheme)
-      .apply(bodyColor: SiteLight.text, displayColor: SiteLight.text);
+      .apply(bodyColor: scheme.onSurface, displayColor: scheme.onSurface);
   return base.copyWith(
-    scaffoldBackgroundColor: SiteLight.bg,
-    canvasColor: SiteLight.bg,
-    dividerColor: SiteLight.line,
     textTheme: text,
     primaryTextTheme: _fonts(base.primaryTextTheme),
-    appBarTheme: const AppBarTheme(
-      backgroundColor: SiteLight.bg,
-      surfaceTintColor: Colors.transparent,
-      foregroundColor: SiteLight.text,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-    ).copyWith(titleTextStyle: text.titleLarge),
-    cardTheme: CardThemeData(
-      color: SiteLight.surface,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(cardRadius),
-        side: const BorderSide(color: SiteLight.line),
-      ),
-      margin: EdgeInsets.zero,
+    segmentedButtonTheme: const SegmentedButtonThemeData(
+      style: ButtonStyle(textStyle: WidgetStatePropertyAll(_segmentLabel)),
     ),
-    segmentedButtonTheme: _segmentedTheme(
-      track: SiteLight.surface,
-      selected: SiteLight.surface2,
-      line: SiteLight.line,
-      text: SiteLight.text,
-      muted: SiteLight.muted,
-      accent: SiteLight.purple,
-    ),
-    switchTheme: SwitchThemeData(
-      thumbColor: WidgetStateProperty.resolveWith(
-        (s) =>
-            s.contains(WidgetState.selected) ? Colors.white : SiteLight.muted,
-      ),
-      trackColor: WidgetStateProperty.resolveWith(
-        (s) => s.contains(WidgetState.selected)
-            ? SiteLight.purple
-            : SiteLight.surface2,
-      ),
-      trackOutlineColor: const WidgetStatePropertyAll(SiteLight.line),
-    ),
-    extensions: const [
-      BalerionColors(
-        neon: false,
-        red: SiteLight.red,
-        purple: SiteLight.purple,
-        blue: SiteLight.blue,
-        good: SiteLight.good,
-        bad: SiteLight.red,
-        line: SiteLight.line,
-        muted: SiteLight.muted,
-        surface: SiteLight.surface,
-        surface2: SiteLight.surface2,
-        text: SiteLight.text,
-      ),
-    ],
+    extensions: [BalerionColors.plain(scheme)],
   );
 }
 
-/// The site's `.seg`: surface track, raised selected segment with a line ring and a tint.
+/// Segment labels in both themes. The light theme sets only this (no colours), so the two
+/// themes' segment styles match and the light <> dark switch can animate between them.
+const TextStyle _segmentLabel = TextStyle(
+  fontFamily: displayFont,
+  fontWeight: FontWeight.w600,
+  fontSize: 15,
+);
+
+/// The site's `.seg`: surface track, the selected segment raised with a clear purple tint and
+/// ring. A disabled selector drops the tint and dims its text, so it never looks usable.
 SegmentedButtonThemeData _segmentedTheme({
   required Color track,
   required Color selected,
@@ -265,28 +196,37 @@ SegmentedButtonThemeData _segmentedTheme({
       shape: WidgetStatePropertyAll(
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
-      textStyle: const WidgetStatePropertyAll(
-        TextStyle(
-          fontFamily: displayFont,
-          fontWeight: FontWeight.w600,
-          fontSize: 15,
-        ),
-      ),
-      side: WidgetStateProperty.resolveWith(
-        (s) => BorderSide(
+      textStyle: const WidgetStatePropertyAll(_segmentLabel),
+      iconColor: WidgetStateProperty.resolveWith((s) {
+        if (s.contains(WidgetState.disabled)) {
+          return muted.withValues(alpha: 0.45);
+        }
+        return s.contains(WidgetState.selected) ? accent : muted;
+      }),
+      side: WidgetStateProperty.resolveWith((s) {
+        if (s.contains(WidgetState.disabled)) return BorderSide(color: line);
+        return BorderSide(
           color: s.contains(WidgetState.selected)
-              ? accent.withValues(alpha: 0.6)
+              ? accent.withValues(alpha: 0.75)
               : line,
-        ),
-      ),
-      backgroundColor: WidgetStateProperty.resolveWith(
-        (s) => s.contains(WidgetState.selected)
-            ? Color.alphaBlend(accent.withValues(alpha: 0.16), selected)
-            : track,
-      ),
-      foregroundColor: WidgetStateProperty.resolveWith(
-        (s) => s.contains(WidgetState.selected) ? text : muted,
-      ),
+        );
+      }),
+      backgroundColor: WidgetStateProperty.resolveWith((s) {
+        if (s.contains(WidgetState.disabled)) {
+          return s.contains(WidgetState.selected) ? selected : track;
+        }
+        return s.contains(WidgetState.selected)
+            ? Color.alphaBlend(accent.withValues(alpha: 0.22), selected)
+            : track;
+      }),
+      foregroundColor: WidgetStateProperty.resolveWith((s) {
+        if (s.contains(WidgetState.disabled)) {
+          return muted.withValues(
+            alpha: s.contains(WidgetState.selected) ? 0.7 : 0.45,
+          );
+        }
+        return s.contains(WidgetState.selected) ? text : muted;
+      }),
     ),
   );
 }
@@ -577,7 +517,8 @@ class RotateButton extends StatelessWidget {
   }
 }
 
-/// The app title; it carries the site's red > purple > blue gradient in both themes.
+/// The app title: the site's red > purple > blue gradient in the dark theme, plain text in the
+/// light one.
 class GradientTitle extends StatelessWidget {
   const GradientTitle(this.text, {super.key, this.style});
 
@@ -589,10 +530,11 @@ class GradientTitle extends StatelessWidget {
     final colors = BalerionColors.of(context);
     final label = Text(
       text,
-      style: style,
+      style: colors.neon ? style : style?.copyWith(color: colors.text),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
     );
+    if (!colors.neon) return label;
     return ShaderMask(
       blendMode: BlendMode.srcIn,
       shaderCallback: (bounds) => colors.gradient.createShader(bounds),

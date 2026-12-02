@@ -64,6 +64,10 @@ class CommandStatusLine extends StatelessWidget {
     final current = feedback;
     final colors = Theme.of(context).colorScheme;
     final site = BalerionColors.of(context);
+    final neon = site.neon;
+    // The light theme keeps the original colours; the dark one uses the site's.
+    final good = neon ? site.good : Colors.green.shade700;
+    final bad = neon ? site.bad : Colors.red.shade700;
     String text;
     Color color;
     String? trailing;
@@ -73,38 +77,42 @@ class CommandStatusLine extends StatelessWidget {
         color = colors.onSurfaceVariant;
       case CommandFeedbackStatus.sent:
         text = 'Sent: ${current!.label}';
-        color = site.text;
+        color = colors.onSurface;
       case CommandFeedbackStatus.unconfirmed:
         text = current!.label == emergencyStopLabel
             ? emergencyStopUnconfirmedText
             : 'Sent: ${current.label} (no confirmation)';
         color = current.label == emergencyStopLabel
-            ? BalerionColors.of(context).bad
+            ? bad
             : colors.onSurfaceVariant;
       case CommandFeedbackStatus.accepted:
         text = '✓ Accepted';
-        color = BalerionColors.of(context).good;
+        color = good;
         trailing = current!.label;
       case CommandFeedbackStatus.rejected:
         final reason = rejectionReasonText(current!.message);
         text = reason == null ? '✗ Rejected' : '✗ Rejected: $reason';
-        color = BalerionColors.of(context).bad;
+        color = bad;
         trailing = current.label;
       case CommandFeedbackStatus.blocked:
         text = current!.message ?? 'Not available right now';
-        color = site.neon ? Colors.orange : Colors.orange.shade800;
+        color = neon ? Colors.orange : Colors.orange.shade800;
     }
+    // Nothing to report: the dark theme shows a quiet card instead of a tinted box.
+    var isQuiet = current == null;
     final driving = drivingVelocityMetersPerSecond;
     if (current?.status != CommandFeedbackStatus.blocked &&
         current?.label != emergencyStopLabel) {
       if (driving != null) {
         text = drivingText(driving);
-        color = site.blue;
+        color = neon ? site.blue : colors.primary;
         trailing = null;
+        isQuiet = false;
       } else if (driveJustStopped) {
         text = driveStoppedText;
         color = colors.onSurfaceVariant;
         trailing = null;
+        isQuiet = true;
       }
     }
     final lineCount = compact ? 1 : 2;
@@ -112,17 +120,36 @@ class CommandStatusLine extends StatelessWidget {
     // twin above never resizes.
     final lineHeight = MediaQuery.textScalerOf(context)
         .scale(_fontSize * _lineHeightFactor);
+    final BoxDecoration decoration;
+    if (!neon) {
+      decoration = BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+      );
+    } else if (isQuiet) {
+      decoration = BoxDecoration(
+        color: site.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: site.line),
+      );
+    } else {
+      decoration = BoxDecoration(
+        color: Color.alphaBlend(color.withValues(alpha: 0.1), site.surface),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      );
+    }
     return Container(
       key: const ValueKey('command-status-line'),
       width: double.infinity,
       height: lineCount * lineHeight + (compact ? 8 : 12),
       alignment: Alignment.centerLeft,
-      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 3 : 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(cardRadius),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+      padding: EdgeInsets.symmetric(
+        horizontal: neon ? Space.x3 : 10,
+        // The dark card's 1 px border takes one pixel of the padding.
+        vertical: neon ? (compact ? 3 : 5) : (compact ? 4 : 6),
       ),
+      decoration: decoration,
       child: Row(
         children: [
           Flexible(
@@ -134,7 +161,7 @@ class CommandStatusLine extends StatelessWidget {
               style: TextStyle(
                 color: color,
                 fontFamily: bodyFont,
-                fontWeight: FontWeight.w600,
+                fontWeight: neon && isQuiet ? FontWeight.w500 : FontWeight.w600,
                 fontSize: _fontSize,
                 height: _lineHeightFactor,
               ),

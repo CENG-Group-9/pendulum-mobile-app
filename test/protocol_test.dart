@@ -307,6 +307,16 @@ void main() {
         expect(driveVelocityWithEndFade(-0.2, 0.4), -0.2);
         expect(driveVelocityWithEndFade(-0.2, -0.378), 0);
         expect(driveVelocityWithEndFade(0.2, -0.4), 0.2);
+        // Right at the end the faded speed would only creep: it snaps to exactly 0.
+        expect(driveVelocityWithEndFade(0.3, targetLimitMeters - 0.001), 0);
+        expect(driveVelocityWithEndFade(-0.3, -targetLimitMeters + 0.001), 0);
+        expect(driveVelocityWithEndFade(0.05, targetLimitMeters - 0.001), 0);
+        expect(
+          driveVelocityWithEndFade(0.3, targetLimitMeters - 0.01),
+          closeTo(0.3 * 0.01 / 0.085, 1e-9),
+        );
+        // Away from the ends a slow (tilt) speed is not snapped.
+        expect(driveVelocityWithEndFade(0.003, 0), 0.003);
         // Clamped to the drive range.
         expect(driveVelocityWithEndFade(1, 0), driveMaxSpeedMetersPerSecond);
         expect(driveVelocityWithEndFade(-1, 0), -driveMaxSpeedMetersPerSecond);

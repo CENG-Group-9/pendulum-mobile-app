@@ -1,6 +1,7 @@
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show Theme, ThemeData;
 
 import 'intro_painter.dart';
 import 'intro_particles.dart';
@@ -11,7 +12,11 @@ import 'intro_sound.dart';
 /// when the intro ends it fades out and is removed from the tree.
 /// With system animations disabled the intro is skipped entirely, sound included.
 class BalerionIntroOverlay extends StatefulWidget {
-  const BalerionIntroOverlay({super.key, required this.child, this.soundFactory});
+  const BalerionIntroOverlay({
+    super.key,
+    required this.child,
+    this.soundFactory,
+  });
 
   final Widget child;
 
@@ -51,6 +56,21 @@ class _BalerionIntroOverlayState extends State<BalerionIntroOverlay> {
   }
 }
 
+/// System bar style of the app itself for [theme]: dark icons on the light background in the
+/// light theme, light icons on the dark background in the dark theme.
+SystemUiOverlayStyle appSystemBarsFor(ThemeData theme) {
+  final light = theme.brightness == Brightness.light;
+  return SystemUiOverlayStyle(
+    statusBarColor: const Color(0x00000000),
+    statusBarIconBrightness: light ? Brightness.dark : Brightness.light,
+    statusBarBrightness: light ? Brightness.light : Brightness.dark,
+    systemNavigationBarColor: theme.scaffoldBackgroundColor,
+    systemNavigationBarIconBrightness: light
+        ? Brightness.dark
+        : Brightness.light,
+  );
+}
+
 /// The intro itself: a Ticker advances [IntroScene], which is the repaint Listenable of
 /// [IntroPainter]; no setState per frame.
 class BalerionIntro extends StatefulWidget {
@@ -84,6 +104,10 @@ class _BalerionIntroState extends State<BalerionIntro>
   double _fadeStart = -1;
   bool _fading = false;
   bool _finished = false;
+
+  // The app's bars, put back when the intro goes: without an AppBar (landscape) nothing else
+  // would replace the intro's light-on-black bars, which break the light theme.
+  SystemUiOverlayStyle _appBars = SystemUiOverlayStyle.dark;
 
   // Sound cues (kIntroCues) are played on this clock, from _onTick.
   IntroSound? _sound;
@@ -156,7 +180,14 @@ class _BalerionIntroState extends State<BalerionIntro>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _appBars = appSystemBarsFor(Theme.of(context));
+  }
+
+  @override
   void dispose() {
+    SystemChrome.setSystemUIOverlayStyle(_appBars);
     WidgetsBinding.instance.removeObserver(this);
     _endSound();
     _ticker?.dispose();

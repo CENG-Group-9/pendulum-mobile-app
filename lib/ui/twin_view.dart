@@ -127,6 +127,8 @@ class _TwinViewState extends State<TwinView> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: _onPointerDown,
@@ -159,7 +161,7 @@ class _TwinViewState extends State<TwinView> {
                         targetCartPositionMeters:
                             widget.targetCartPositionMeters,
                         isDimmed: widget.isDimmed,
-                        neon: Theme.of(context).brightness == Brightness.dark,
+                        neon: dark,
                         yawDegrees: _camera.yawDegrees,
                         pitchDegrees: _camera.pitchDegrees,
                         zoom: _camera.zoom,
@@ -169,15 +171,18 @@ class _TwinViewState extends State<TwinView> {
                 },
               ),
             ),
+            // Light theme: the original hint. Dark theme: smaller and dimmer.
             Positioned(
-              left: 10,
-              bottom: 3,
+              key: const ValueKey('twin-gesture-hint'),
+              left: dark ? 10 : 8,
+              bottom: dark ? 3 : 6,
               child: Text(
                 'Drag: rotate · Pinch: zoom · Double-tap: reset',
                 style: TextStyle(
-                  fontSize: 9,
-                  color: Theme.of(context).colorScheme.onSurface
-                      .withValues(alpha: 0.32),
+                  fontSize: dark ? 9 : 10,
+                  color: theme.colorScheme.onSurface.withValues(
+                    alpha: dark ? 0.32 : 0.5,
+                  ),
                 ),
               ),
             ),

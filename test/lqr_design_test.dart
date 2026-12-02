@@ -15,6 +15,27 @@ List<List<double>> _closedLoop(List<double> gains, double rotorInertia) {
 }
 
 void main() {
+  group('linear model', () {
+    test('is computed once and matches the default rotor inertia', () {
+      final first = discreteLinearModel;
+      expect(identical(discreteLinearModel, first), isTrue);
+      final (a, b) = discreteLinearModelFor();
+      expect(first.$1, a);
+      expect(first.$2, b);
+    });
+
+    test('warm-up solves and caches the controller design', () {
+      warmUpControllerDesign();
+      final model = discreteLinearModel;
+      final gains = lqrGains;
+      final observer = observerGains;
+      warmUpControllerDesign();
+      expect(identical(discreteLinearModel, model), isTrue);
+      expect(identical(lqrGains, gains), isTrue);
+      expect(identical(observerGains, observer), isTrue);
+    });
+  });
+
   group('lqr gains', () {
     test('current constants give finite gains and a stable closed loop', () {
       final gains = lqrGains;

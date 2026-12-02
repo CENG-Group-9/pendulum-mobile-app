@@ -134,4 +134,35 @@ void main() {
     expect(reset.pitchDegrees, TwinCamera.defaultPitchDegrees);
     expect(reset.zoom, 1);
   });
+
+  test('the per-paint basis projects exactly like the camera', () {
+    for (final yaw in [-170.0, -28.0, 0.0, 95.0]) {
+      for (final pitch in [-10.0, 18.0, 80.0]) {
+        final camera = TwinCamera(
+          canvasSize: _canvas,
+          yawDegrees: yaw,
+          pitchDegrees: pitch,
+          zoom: 1.7,
+        );
+        final basis = camera.basis();
+        for (final point in [
+          _railEnd,
+          _rodTip,
+          const WorldPoint(-0.3, 0, 0.1),
+        ]) {
+          final direct = camera.project(point);
+          final fast = basis.project(point);
+          expect((direct.offset - fast.offset).distance, lessThan(1e-9));
+          expect(fast.depth, closeTo(direct.depth, 1e-12));
+          expect(basis.depthOf(point), closeTo(direct.depth, 1e-12));
+          // A ray through the projected pixel passes through the point.
+          final ray = basis.rayThrough(fast.offset);
+          final t = fast.depth;
+          expect(basis.position.x + ray.x * t, closeTo(point.x, 1e-9));
+          expect(basis.position.y + ray.y * t, closeTo(point.y, 1e-9));
+          expect(basis.position.z + ray.z * t, closeTo(point.z, 1e-9));
+        }
+      }
+    }
+  });
 }

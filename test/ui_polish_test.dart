@@ -10,6 +10,8 @@ import 'package:pendulum_mobile_app/link/pendulum_link.dart';
 import 'package:pendulum_mobile_app/protocol/protocol.dart';
 import 'package:pendulum_mobile_app/ui/control_panel.dart';
 import 'package:pendulum_mobile_app/ui/home_page.dart';
+import 'package:pendulum_mobile_app/ui/status_bar.dart';
+import 'package:pendulum_mobile_app/ui/tilt_card.dart';
 import 'package:pendulum_mobile_app/ui/twin_painter.dart';
 
 /// A link the test controls: connected or not, with telemetry on demand.
@@ -47,18 +49,23 @@ class _Link implements PendulumLink {
     unawaited(_telemetry.close());
   }
 
-  void emitIdle() => _telemetry.add(
-    const Telemetry(
+  void emitIdle() => emit(PendulumMode.idle);
+
+  void emit(PendulumMode mode) => _telemetry.add(
+    Telemetry(
       cartPositionMeters: 0,
       cartVelocityMetersPerSecond: 0,
       rodAngleRadians: math.pi,
       rodAngularVelocityRadiansPerSecond: 0,
       targetCartPositionMeters: 0,
-      mode: PendulumMode.idle,
+      mode: mode,
       controller: ControllerKind.lqr,
     ),
   );
 }
+
+/// The link of the page [_open] built last.
+late _Link _lastLink;
 
 Future<PendulumSession> _open(
   WidgetTester tester, {
@@ -70,6 +77,7 @@ Future<PendulumSession> _open(
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final link = _Link(isConnected: connected);
+  _lastLink = link;
   final session = PendulumSession(
     linkFactory: (_) => link,
     useAccelerometer: false,
@@ -117,7 +125,7 @@ Future<void> _close(WidgetTester tester, PendulumSession session) async {
 
 void main() {
   group('colour roles in the dark theme', () {
-    testWidgets('Left has the blue accent, Center the purple one', (
+    testWidgets('Left has the blue accent, Center is the plain button', (
       tester,
     ) async {
       final session = await _open(tester, connected: true);
@@ -130,12 +138,13 @@ void main() {
       );
       expect(left.color!.a, closeTo(0.15, 0.01));
       final center = _surface(tester, 'Center');
-      expect(_sameRgb(center.color!, SiteDark.purple), isTrue);
+      expect(center.color, SiteDark.surface);
+      expect((center.border! as Border).top.color, SiteDark.line);
       await _close(tester, session);
     });
 
     testWidgets(
-      'Hold upright has the red > purple > blue gradient and a glow',
+      'only Hold upright carries the gradient; Swing-up is a purple tint until active',
       (tester) async {
         final session = await _open(tester, connected: true);
         final hold = _surface(tester, 'Hold upright');
@@ -145,9 +154,16 @@ void main() {
         expect(_sameRgb(gradient.colors[1], SiteDark.purple), isTrue);
         expect(_sameRgb(gradient.colors[2], SiteDark.blue), isTrue);
         expect(hold.boxShadow, isNotEmpty);
-        final swing = _surface(tester, 'Swing-up').gradient! as LinearGradient;
-        expect(_sameRgb(swing.colors.first, SiteDark.purple), isTrue);
-        expect(_sameRgb(swing.colors.last, SiteDark.blue), isTrue);
+        final swing = _surface(tester, 'Swing-up');
+        expect(swing.gradient, isNull);
+        expect(_sameRgb(swing.color!, SiteDark.purple), isTrue);
+        expect(swing.color!.a, closeTo(0.15, 0.01));
+
+        _lastLink.emit(PendulumMode.swingUp);
+        await tester.pump(const Duration(milliseconds: 200));
+        final active = _surface(tester, 'Swing-up').gradient! as LinearGradient;
+        expect(_sameRgb(active.colors.first, SiteDark.purple), isTrue);
+        expect(_sameRgb(active.colors.last, SiteDark.blue), isTrue);
         await _close(tester, session);
       },
     );
@@ -176,7 +192,175 @@ void main() {
       await _close(tester, session);
     });
 
-    testWidgets('the light theme has the same roles and no glow', (
+    test('a disabled speed selector drops the selected tint', () {
+      final style = darkTheme().segmentedButtonTheme.style!;
+      const disabledSelected = {WidgetState.selected, WidgetState.disabled};
+      expect(
+        style.backgroundColor!.resolve(disabledSelected),
+        SiteDark.surface2,
+      );
+      expect(
+        style.foregroundColor!.resolve(disabledSelected)!.a,
+        lessThan(0.8),
+      );
+      final enabled = style.backgroundColor!.resolve({WidgetState.selected})!;
+      expect(enabled, isNot(SiteDark.surface2));
+    });
+
+    testWidgets('the mode is shown once, in the status bar', (tester) async {
+      final session = await _open(tester, connected: true);
+      expect(find.text('Mode: Idle'), findsOneWidget);
+      expect(find.text('IDLE'), findsNothing);
+      expect(find.byKey(const ValueKey('twin-mode-chip')), findsNothing);
+      await _close(tester, session);
+    });
+
+    testWidgets('status labels are muted, values bright, one type size', (
+      tester,
+    ) async {
+      final session = await _open(
+        tester,
+        connected: true,
+        size: const Size(375, 812),
+      );
+      final cells = tester
+          .widgetList<Text>(
+            find.descendant(
+              of: find.byType(StatusBar),
+              matching: find.byType(Text),
+            ),
+          )
+          .where((text) => text.textSpan != null)
+          .toList();
+      expect(cells, isNotEmpty);
+      final sizes = <double?>{};
+      var checked = false;
+      for (final cell in cells) {
+        final spans = (cell.textSpan! as TextSpan).children!.cast<TextSpan>();
+        for (final span in spans) {
+          sizes.add(span.style?.fontSize);
+        }
+        if (cell.textSpan!.toPlainText().startsWith('Position ')) {
+          expect(spans.first.style!.color, SiteDark.muted);
+          expect(spans.last.style!.color, SiteDark.text);
+          checked = true;
+        }
+      }
+      expect(checked, isTrue);
+      expect(sizes, hasLength(1));
+      await _close(tester, session);
+    });
+
+    testWidgets('no tilt sensor is a muted note, not a red alarm', (
+      tester,
+    ) async {
+      final session = await _open(tester, connected: true);
+      await tester.pump(const Duration(milliseconds: 1100));
+      final detail = tester.widget<Text>(
+        find.byKey(const ValueKey('tilt-detail')),
+      );
+      expect(detail.data, tiltUnavailableText);
+      expect(detail.style!.color, SiteDark.muted);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('tilt-card')),
+          matching: find.byIcon(Icons.info_outline),
+        ),
+        findsOneWidget,
+      );
+      await _close(tester, session);
+    });
+  });
+
+  group('the light theme keeps the original dc5b021 colours', () {
+    // The app before the site theme: ThemeData(colorScheme: fromSeed(Colors.blue), M3).
+    final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
+
+    test('the scheme is the original blue seed scheme', () {
+      final theme = lightTheme();
+      expect(theme.colorScheme, scheme);
+      expect(theme.extension<BalerionColors>()!.neon, isFalse);
+      final original = ThemeData(colorScheme: scheme, useMaterial3: true);
+      expect(theme.scaffoldBackgroundColor, original.scaffoldBackgroundColor);
+      expect(theme.appBarTheme, original.appBarTheme);
+      expect(theme.cardTheme, original.cardTheme);
+      // The segmented buttons get the site font only; their colours stay Material's.
+      final segments = theme.segmentedButtonTheme.style!;
+      expect(segments.backgroundColor, isNull);
+      expect(segments.foregroundColor, isNull);
+      expect(segments.side, isNull);
+      expect(segments.iconColor, isNull);
+      expect(theme.switchTheme, original.switchTheme);
+      expect(theme.dividerColor, original.dividerColor);
+    });
+
+    testWidgets(
+      'buttons have the original filled / tonal / outlined / danger roles',
+      (tester) async {
+        final session = await _open(
+          tester,
+          connected: true,
+          themeMode: ThemeMode.light,
+        );
+        for (final label in ['Left', 'Center', 'Right']) {
+          final surface = _surface(tester, label);
+          expect(surface.color, scheme.secondaryContainer, reason: label);
+          expect(surface.border, isNull, reason: label);
+        }
+        for (final label in ['Hold upright', 'Swing-up']) {
+          expect(
+            _surface(tester, label).color,
+            scheme.primaryContainer,
+            reason: label,
+          );
+        }
+        final stop = _surface(tester, 'Stop');
+        expect(stop.color, scheme.surface);
+        expect((stop.border! as Border).top.color, scheme.outline);
+        expect(_surface(tester, 'EMERGENCY STOP').color, Colors.red.shade700);
+        // No tilt sensor in the test, so Set level is blocked: the original grey.
+        expect(
+          _surface(tester, 'Set level').color,
+          scheme.onSurface.withValues(alpha: 0.08),
+        );
+        for (final label in [
+          'Left',
+          'Center',
+          'Right',
+          'Hold upright',
+          'Swing-up',
+          'Stop',
+          'EMERGENCY STOP',
+        ]) {
+          final surface = _surface(tester, label);
+          expect(surface.gradient, isNull, reason: label);
+          expect(surface.boxShadow ?? const [], isEmpty, reason: label);
+        }
+
+        // The active mode: primary fill with an onSurface ring.
+        _lastLink.emit(PendulumMode.swingUp);
+        await tester.pump(const Duration(milliseconds: 200));
+        final active = _surface(tester, 'Swing-up');
+        expect(active.color, scheme.primary);
+        expect((active.border! as Border).top.color, scheme.onSurface);
+        expect((active.border! as Border).top.width, 3);
+        await _close(tester, session);
+      },
+    );
+
+    testWidgets('blocked buttons use the original grey', (tester) async {
+      final session = await _open(
+        tester,
+        connected: false,
+        themeMode: ThemeMode.light,
+      );
+      final left = _surface(tester, 'Left');
+      expect(left.color, scheme.onSurface.withValues(alpha: 0.08));
+      expect(left.border, isNull);
+      await _close(tester, session);
+    });
+
+    testWidgets('page, cards, status line, tilt card and twin frame', (
       tester,
     ) async {
       final session = await _open(
@@ -184,13 +368,178 @@ void main() {
         connected: true,
         themeMode: ThemeMode.light,
       );
-      final left = _surface(tester, 'Left');
-      expect(_sameRgb(left.color!, SiteLight.blue), isTrue);
-      final hold = _surface(tester, 'Hold upright');
-      expect(hold.gradient, isNotNull);
-      expect(hold.boxShadow ?? const [], isEmpty);
+      final context = tester.element(find.byType(HomePage));
+      expect(Theme.of(context).colorScheme, scheme);
+
+      // The status bar is a plain Material card.
+      expect(
+        find.descendant(
+          of: find.byType(StatusBar),
+          matching: find.byType(Card),
+        ),
+        findsOneWidget,
+      );
+      // No mode pill: 'Mode: Idle' in the normal text colour.
+      final mode = tester.widget<Text>(find.text('Mode: Idle'));
+      for (final span in (mode.textSpan! as TextSpan).children!) {
+        expect((span as TextSpan).style!.color, isNull);
+      }
+
+      final line = tester.widget<Container>(
+        find.byKey(const ValueKey('command-status-line')),
+      );
+      final lineBox = line.decoration! as BoxDecoration;
+      expect(lineBox.color, scheme.onSurfaceVariant.withValues(alpha: 0.1));
+      expect(lineBox.border, isNull);
+      expect(lineBox.borderRadius, BorderRadius.circular(8));
+
+      final tilt = tester.widget<Container>(
+        find.byKey(const ValueKey('tilt-card')),
+      );
+      final tiltBox = tilt.decoration! as BoxDecoration;
+      expect(tiltBox.color, scheme.surfaceContainerHighest);
+      expect(tiltBox.border, isNull);
+      expect(tiltBox.boxShadow, isNull);
+
+      final frame = tester.widget<DecoratedBox>(
+        find.byKey(const ValueKey('twin-frame')),
+      );
+      final frameBox = frame.decoration as BoxDecoration;
+      expect(frameBox.color, isNull);
+      expect(frameBox.gradient, isNull);
+      expect(
+        (frameBox.border! as Border).top.color,
+        Theme.of(context).dividerColor,
+      );
+
+      // The title is plain text: no gradient mask anywhere on the page.
+      expect(find.byType(ShaderMask), findsNothing);
+      expect(find.byKey(const ValueKey('twin-mode-chip')), findsNothing);
       await _close(tester, session);
     });
+
+    for (final compact in [false, true]) {
+      testWidgets('a fault reads red and bold as a whole, as originally '
+          '(${compact ? 'landscape' : 'portrait'})', (tester) async {
+        for (final (theme, neon) in [
+          (lightTheme(), false),
+          (darkTheme(), true),
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey(neon),
+              theme: theme,
+              home: Scaffold(
+                body: StatusBar(
+                  connectionState: LinkConnectionState.connected,
+                  compact: compact,
+                  telemetry: const Telemetry(
+                    cartPositionMeters: 0,
+                    cartVelocityMetersPerSecond: 0,
+                    rodAngleRadians: math.pi,
+                    rodAngularVelocityRadiansPerSecond: 0,
+                    mode: PendulumMode.fault,
+                    fault: 'rod_fell',
+                  ),
+                ),
+              ),
+            ),
+          );
+          final fault = tester.widget<Text>(find.text('Fault: rod_fell'));
+          final spans = [
+            for (final span in (fault.textSpan! as TextSpan).children!)
+              span as TextSpan,
+          ];
+          expect(spans.map((span) => span.text), ['Fault: ', 'rod_fell']);
+          final value = spans.last.style!;
+          expect(value.fontWeight, FontWeight.w700);
+          if (neon) {
+            // Dark: the label stays muted, only the value is red.
+            expect(value.color, SiteDark.bad);
+            expect(spans.first.style!.color, SiteDark.muted);
+          } else {
+            for (final span in spans) {
+              expect(span.style!.color, Colors.red, reason: span.text);
+              expect(span.style!.fontWeight, FontWeight.w700);
+            }
+          }
+        }
+      });
+    }
+  });
+
+  group('landscape and button rows', () {
+    for (final themeMode in [ThemeMode.dark, ThemeMode.light]) {
+      testWidgets(
+        'the link selector lines up with the cards below ($themeMode)',
+        (tester) async {
+          final session = await _open(
+            tester,
+            connected: true,
+            size: const Size(812, 375),
+            themeMode: themeMode,
+          );
+          final selector = tester.getRect(
+            find.byType(SegmentedButton<LinkKind>),
+          );
+          final status = tester.getRect(find.byType(StatusBar));
+          expect(selector.left, closeTo(status.left, 0.5));
+          // It fills the row up to the rotate button.
+          final rotate = tester.getRect(
+            find.byKey(const ValueKey('rotate-toggle')),
+          );
+          expect(rotate.left - selector.right, lessThanOrEqualTo(4.5));
+          expect(tester.takeException(), isNull);
+          await _close(tester, session);
+        },
+      );
+    }
+
+    for (final size in const [
+      Size(375, 812),
+      Size(812, 375),
+      Size(740, 360),
+      Size(1000, 1400),
+    ]) {
+      testWidgets('each button row shows icons on all its buttons or on none '
+          '(${size.width.toInt()}x${size.height.toInt()})', (tester) async {
+        final session = await _open(tester, connected: true, size: size);
+        for (final row in const [
+          ['Left', 'Center', 'Right'],
+          ['Hold upright', 'Swing-up', 'Stop'],
+        ]) {
+          final withIcon = [
+            for (final label in row)
+              find
+                  .descendant(
+                    of: find.byWidgetPredicate(
+                      (widget) =>
+                          widget is ControlButton && widget.label == label,
+                    ),
+                    matching: find.byType(Icon),
+                  )
+                  .evaluate()
+                  .isNotEmpty,
+          ];
+          expect(withIcon.toSet(), hasLength(1), reason: '$row $withIcon');
+        }
+        // A wide page has room for every icon.
+        if (size.width >= 1000) {
+          expect(
+            find.descendant(
+              of: find.byWidgetPredicate(
+                (widget) =>
+                    widget is ControlButton && widget.label == 'Hold upright',
+              ),
+              matching: find.byIcon(Icons.vertical_align_center),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(tester.takeException(), isNull);
+        await _close(tester, session);
+      });
+    }
   });
 
   group('rotate button', () {
@@ -263,15 +612,13 @@ void main() {
     });
   });
 
-  test('the dark belt and rig parts contrast with the twin backdrop', () {
+  test('the dark belt and rig parts stand out from the twin backdrop', () {
+    // The dark rig is lit: the aluminium stand and rail stand out on their own, while the dark
+    // parts (belt rubber, motor can) are separated by their lit edge and silhouette rim.
     for (final backdrop in [
       TwinPainter.darkBackdropTopColor,
       TwinPainter.darkBackdropBottomColor,
     ]) {
-      expect(
-        _contrast(TwinPainter.darkBeltColor, backdrop),
-        greaterThanOrEqualTo(3),
-      );
       expect(
         _contrast(TwinPainter.darkSteelColor, backdrop),
         greaterThanOrEqualTo(3),
@@ -281,7 +628,11 @@ void main() {
         greaterThanOrEqualTo(3),
       );
       expect(
-        _contrast(TwinPainter.darkMotorColor, backdrop),
+        _contrast(TwinPainter.darkBeltEdgeColor, backdrop),
+        greaterThanOrEqualTo(3),
+      );
+      expect(
+        _contrast(TwinPainter.darkRimColor, backdrop),
         greaterThanOrEqualTo(3),
       );
     }

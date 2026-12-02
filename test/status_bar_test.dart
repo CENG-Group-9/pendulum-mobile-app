@@ -22,7 +22,9 @@ Future<void> _pumpStatusBar(WidgetTester tester, Telemetry? telemetry) =>
 
 String _bodyText(WidgetTester tester) {
   final texts = tester.widgetList<Text>(find.byType(Text));
-  return texts.map((text) => text.data ?? '').join('|');
+  return texts
+      .map((text) => text.data ?? text.textSpan?.toPlainText() ?? '')
+      .join('|');
 }
 
 void main() {
