@@ -39,13 +39,19 @@ class ProjectedPoint {
 
 /// Orbit camera looking at a fixed point of the rig. Yaw turns around the vertical axis
 /// (0 = front view), pitch looks down from above (negative = from below), zoom scales the image.
+/// Screen tilt turns the whole image around the rail centre: positive turns it clockwise on
+/// screen, so the right end of the rail goes down (phone tilt, like a steering lean).
 class TwinCamera {
   const TwinCamera({
     required this.canvasSize,
     this.yawDegrees = defaultYawDegrees,
     this.pitchDegrees = defaultPitchDegrees,
     this.zoom = 1,
+    this.screenTiltDegrees = 0,
   });
+
+  /// Largest screen tilt drawn, either way.
+  static const double maximumScreenTiltDegrees = 25;
 
   static const double defaultYawDegrees = -28;
   static const double defaultPitchDegrees = 18;
@@ -122,6 +128,11 @@ class TwinCamera {
   final double yawDegrees;
   final double pitchDegrees;
   final double zoom;
+  final double screenTiltDegrees;
+
+  static double clampScreenTiltDegrees(double degrees) => degrees
+      .clamp(-maximumScreenTiltDegrees, maximumScreenTiltDegrees)
+      .toDouble();
 
   /// Wraps yaw to [-180, 180).
   static double wrapYawDegrees(double degrees) {
@@ -144,6 +155,7 @@ class TwinCamera {
     yawDegrees: wrapYawDegrees(yawDegrees + deltaYawDegrees),
     pitchDegrees: clampPitchDegrees(pitchDegrees + deltaPitchDegrees),
     zoom: zoom,
+    screenTiltDegrees: screenTiltDegrees,
   );
 
   TwinCamera withZoom(double newZoom) => TwinCamera(
@@ -151,6 +163,7 @@ class TwinCamera {
     yawDegrees: yawDegrees,
     pitchDegrees: pitchDegrees,
     zoom: clampZoom(newZoom),
+    screenTiltDegrees: screenTiltDegrees,
   );
 
   TwinCamera withSize(Size newSize) => TwinCamera(
@@ -158,6 +171,15 @@ class TwinCamera {
     yawDegrees: yawDegrees,
     pitchDegrees: pitchDegrees,
     zoom: zoom,
+    screenTiltDegrees: screenTiltDegrees,
+  );
+
+  TwinCamera withScreenTilt(double degrees) => TwinCamera(
+    canvasSize: canvasSize,
+    yawDegrees: yawDegrees,
+    pitchDegrees: pitchDegrees,
+    zoom: zoom,
+    screenTiltDegrees: clampScreenTiltDegrees(degrees),
   );
 
   WorldPoint get position {
@@ -175,13 +197,28 @@ class TwinCamera {
   TwinCameraBasis basis() {
     final cameraPosition = position;
     final forward = (lookAtPoint - cameraPosition).normalized();
-    final right = forward.cross(const WorldPoint(0, 1, 0)).normalized();
-    final up = right.cross(forward);
+    final levelRight = forward.cross(const WorldPoint(0, 1, 0)).normalized();
+    final levelUp = levelRight.cross(forward);
+    // Turning the image clockwise on screen (y down) by the tilt turns the view axes the other way.
+    final tilt = clampScreenTiltDegrees(screenTiltDegrees) * math.pi / 180;
+    final cosine = math.cos(tilt);
+    final sine = math.sin(tilt);
+    final right = WorldPoint(
+      levelRight.x * cosine + levelUp.x * sine,
+      levelRight.y * cosine + levelUp.y * sine,
+      levelRight.z * cosine + levelUp.z * sine,
+    );
+    final up = WorldPoint(
+      levelUp.x * cosine - levelRight.x * sine,
+      levelUp.y * cosine - levelRight.y * sine,
+      levelUp.z * cosine - levelRight.z * sine,
+    );
     final usable = 1 - 2 * fitMarginFraction;
+    final fitBounds = _tiltedFitBounds(cosine, sine);
     final focal =
         math.min(
-          canvasSize.width * usable / _fitBounds.width,
-          canvasSize.height * usable / _fitBounds.height,
+          canvasSize.width * usable / fitBounds.width,
+          canvasSize.height * usable / fitBounds.height,
         ) *
         zoom;
     return TwinCameraBasis._(
@@ -190,8 +227,32 @@ class TwinCamera {
       right: right,
       up: up,
       focalLengthPixels: focal,
-      originX: canvasSize.width / 2 - _fitBounds.center.dx * focal,
-      originY: canvasSize.height / 2 - _fitBounds.center.dy * focal,
+      originX: canvasSize.width / 2 - fitBounds.center.dx * focal,
+      originY: canvasSize.height / 2 - fitBounds.center.dy * focal,
+    );
+  }
+
+  /// The fitted extent turned with the screen tilt, so the tilted rig still fits the view.
+  static Rect _tiltedFitBounds(double cosine, double sine) {
+    if (sine == 0) return _fitBounds;
+    final corners = [
+      _fitBounds.topLeft,
+      _fitBounds.topRight,
+      _fitBounds.bottomLeft,
+      _fitBounds.bottomRight,
+    ];
+    final turned = [
+      for (final corner in corners)
+        Offset(
+          corner.dx * cosine - corner.dy * sine,
+          corner.dx * sine + corner.dy * cosine,
+        ),
+    ];
+    return Rect.fromLTRB(
+      turned.map((point) => point.dx).reduce(math.min),
+      turned.map((point) => point.dy).reduce(math.min),
+      turned.map((point) => point.dx).reduce(math.max),
+      turned.map((point) => point.dy).reduce(math.max),
     );
   }
 

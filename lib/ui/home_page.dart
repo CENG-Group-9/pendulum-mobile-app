@@ -220,6 +220,10 @@ class _HomePageState extends State<HomePage> {
       rodAngleRadians: telemetry?.rodAngleRadians ?? math.pi,
       targetCartPositionMeters: telemetry?.targetCartPositionMeters,
       isDimmed: !isLive || telemetry.mode == PendulumMode.fault,
+      // Tilt mode: the rig leans with the phone; level again when tilt is off.
+      screenTiltDegrees: _session.tiltEnabled
+          ? _session.tiltRollDegrees ?? 0
+          : 0,
     );
     if (!site.neon) {
       // The original light frame: a thin divider-coloured border, no fill.
